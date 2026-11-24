@@ -1,0 +1,47 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import { getCollection, render } from "astro:content";
+const pages = (await getCollection("wiki", ({ data }) => !data.draft))
+  .filter((page) => page.id !== "index")
+  .sort((a, b) => a.data.title.localeCompare(b.data.title));
+const root = await getCollection("wiki", ({ data }) => !data.draft);
+const indexPage = root.find((page) => page.id === "index");
+let IndexContent;
+if (indexPage) {
+  const rendered = await render(indexPage);
+  IndexContent = rendered.Content;
+}
+---
+<BaseLayout title="Wiki" description="A structured index of ideas, concepts, and technical notes.">
+  <div class="shell wiki-home">
+    <p class="eyebrow">REFERENCE DESK / ALWAYS IN REVISION</p>
+    <h1 class="display">The index<span>.</span></h1>
+    <p class="dek">A personal knowledge base: connected notes on computation, languages, systems, and other things worth keeping.</p>
+    {indexPage && IndexContent && <div class="prose intro"><IndexContent /></div>}
+    <hr class="rule" />
+    <h2 class="index-heading">All entries <span>{pages.length.toString().padStart(2, "0")}</span></h2>
+    <div class="index-list">
+      {pages.map((page) => <a class="index-entry" href={`/wiki/${page.id.endsWith("/index") ? page.id.slice(0, -6) : page.id}/`}>
+        <span class="entry-title">{page.data.title}</span>
+        <span class="entry-description">{page.data.description ?? page.data.tags.join(" · ")}</span>
+        <span class="entry-arrow">↗</span>
+      </a>)}
+    </div>
+    {!pages.length && <p class="empty-state">No entries yet. Begin with a concept you keep returning to.</p>}
+  </div>
+</BaseLayout>
+<style>
+  .wiki-home { padding-top: 3.5rem; max-width: 65rem; }
+  .eyebrow { color: var(--ink-soft); font: .68rem var(--mono); letter-spacing: .08em; }
+  h1 { margin: .8rem 0; font-size: clamp(4rem, 10vw, 7rem); }
+  h1 span { color: var(--accent); }
+  .dek { max-width: 58ch; margin: 0 0 2rem; color: var(--ink-soft); font: 1.3rem/1.5 var(--serif); }
+  .intro { margin-bottom: 2rem; }
+  .index-heading { display: flex; justify-content: space-between; font: .8rem var(--mono); text-transform: uppercase; letter-spacing: .08em; margin: 1.5rem 0 .4rem; }
+  .index-heading span { color: var(--accent); }
+  .index-entry { display: grid; grid-template-columns: minmax(10rem, .8fr) minmax(0, 1.3fr) 1rem; gap: 1rem; align-items: baseline; padding: 1rem 0; border-bottom: 1px solid var(--rule); text-decoration: none; }
+  .entry-title { font: 1.5rem/1.2 var(--serif); }
+  .entry-description { color: var(--ink-soft); font-size: .86rem; }
+  .entry-arrow { color: var(--accent); }
+  @media(max-width: 650px) { .index-entry { grid-template-columns: 1fr 1rem; gap: .25rem .5rem; } .entry-title { grid-column: 1; } .entry-description { grid-column: 1; } .entry-arrow { grid-column: 2; grid-row: 1 / 3; } }
+</style>

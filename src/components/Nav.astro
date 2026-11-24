@@ -1,0 +1,30 @@
+---
+const links = [
+  { href: '/', label: 'index' },
+  { href: '/projects', label: 'projects' },
+  { href: '/blog', label: 'writing' },
+  { href: '/addar', label: 'addar' },
+  { href: '/langs', label: 'langs' },
+  { href: '/about', label: 'about' },
+];
+
+const current = (href: string) =>
+  href === '/'
+    ? Astro.url.pathname === '/'
+    : Astro.url.pathname.startsWith(href);
+---
+
+<header class="site-head">
+  <nav aria-label="Main">
+    <a class="mark" href="/">Eta/Redex</a>
+    <ul>
+      {links.map(({ href, label }) => (
+        <li>
+          <a href={href} aria-current={current(href) ? 'page' : undefined}>
+            {label}
+          </a>
+        </li>
+      ))}
+    </ul>
+  </nav>
+</header>

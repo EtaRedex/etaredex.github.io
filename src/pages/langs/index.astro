@@ -1,0 +1,28 @@
+---
+import Base from '../../layouts/Base.astro';
+import { getCollection } from 'astro:content';
+
+const [langs] = await Promise.all([
+  getCollection('langs', ({ data }) => !data.draft),
+]);
+const recent = [...langs]
+  .sort((a, b) => b.data.date.getTime() - a.data.date.getTime())
+  .slice(0, 4);
+---
+
+<Base title="Index">
+  <h1>Conlang Projects.</h1>
+  <p class="lede">About conlangs and fictional languages creation.</p>
+  <ul class="entry-list">
+    {recent.map((entry) => (
+      <li>
+        <a href={`/${entry.collection}/${entry.id}/`}>
+          <span class="title">{entry.data.title}</span>
+          <span class="meta">
+            {entry.collection} / {entry.data.date.toISOString().slice(0, 10)}
+          </span>
+        </a>
+      </li>
+    ))}
+  </ul>
+</Base>

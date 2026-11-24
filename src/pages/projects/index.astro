@@ -1,0 +1,25 @@
+---
+import Base from '../../layouts/Base.astro';
+import { getCollection } from 'astro:content';
+
+const entries = (await getCollection('projects', ({ data }) => !data.draft))
+  .sort((a, b) => b.data.date.getTime() - a.data.date.getTime());
+---
+
+<Base title="Projects" description="Small implementations with explicit scope limits.">
+  <h1>Projects</h1>
+  <p class="lede">Projects that spike my interest and challenge my skills.</p>
+  <ul class="entry-list">
+    {entries.map((entry) => (
+      <li>
+        <a href={`/projects/${entry.id}/`}>
+          <span class="title">{entry.data.title}</span>
+          <span class="desc">{entry.data.description}</span>
+          <span class="meta">
+            {entry.data.status} · {entry.data.stack.join(' / ') || 'no stack yet'}
+          </span>
+        </a>
+      </li>
+    ))}
+  </ul>
+</Base>

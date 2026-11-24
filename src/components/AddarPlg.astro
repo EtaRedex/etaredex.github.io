@@ -1,0 +1,216 @@
+---
+const initialSource = `dar "blabla";
+
+terz No9ta {
+    x: ra9m;
+    y: ra9m;
+};
+
+dor za2id(n1: No9ta, n2: No9ta) -> No9ta {
+    rje3 No9ta {
+        n1.x + n2.x,
+        n1.y + n2.y
+    };
+};
+
+lmra7 {
+    dir a: No9ta = No9ta { 3, 5 };
+    dir b: No9ta = No9ta { 7, 2 };
+    dir x: ra9m = a.x + b.x;
+    dir z: ra9m = -99;
+    dir result: No9ta = za2id(a, b);
+    salon.kteb("Salam, 3alam!");
+    salon.kteb("x =", x);
+    salon.kteb("z =", z);
+    salon.kteb(result.x);
+    salon.kteb(result.y);
+}`;
+---
+
+<div class="playground" data-playground>
+  <div class="toolbar">
+    <div class="actions">
+      <button data-action="run">Run</button>
+      <button data-action="tokens">Dump Tokens</button>
+      <button data-action="ast">Dump AST</button>
+    </div>
+  </div>
+
+  <div class="editor">
+    <textarea
+      data-editor
+      spellcheck="false"
+      autocapitalize="off"
+      autocomplete="off"
+      autocorrect="off"
+    >{initialSource}</textarea>
+  </div>
+
+  <div class="output-header">
+    <span>Output</span>
+    <button data-action="clear">Clear</button>
+  </div>
+
+  <pre class="output" data-output>Ready.</pre>
+</div>
+
+<script>
+import { runAddar, dumpAst, dumpTokens } from "../c/interpreter";
+
+  document.querySelectorAll("[data-playground]").forEach((root) => {
+    const editor = root.querySelector<HTMLTextAreaElement>("[data-editor]")!;
+    const output = root.querySelector<HTMLElement>("[data-output]")!;
+
+    function write(value: unknown) {
+      output.textContent =
+        typeof value === "string"
+          ? value
+          : JSON.stringify(value, null, 2);
+    }
+
+    root.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const action = button.dataset.action;
+
+        try {
+          switch (action) {
+            case "run":
+              write(runAddar(editor.value));
+              break;
+
+            case "tokens":
+              write(dumpTokens(editor.value));
+              break;
+
+            case "ast":
+              write(dumpAst(editor.value));
+              break;
+            case "clear":
+              write("");
+              break;
+          }
+        } catch (error) {
+          write(error instanceof Error ? error.stack ?? error.message : error);
+        }
+      });
+    });
+
+    editor.addEventListener("keydown", (event) => {
+      if (event.key === "Tab") {
+        event.preventDefault();
+
+        const start = editor.selectionStart;
+        const end = editor.selectionEnd;
+
+        editor.setRangeText("    ", start, end, "end");
+      }
+
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        root.querySelector<HTMLButtonElement>('[data-action="run"]')?.click();
+      }
+    });
+  });
+</script>
+
+<style>
+  .playground {
+    width: 100%;
+    color: #111;
+    background: #fff;
+    border: 1px solid #ccc;
+    font-family: monospace;
+  }
+
+  .toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    border-bottom: 1px solid #ccc;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  button {
+    padding: 6px 10px;
+    border: 1px solid #aaa;
+    border-radius: 0;
+    background: #fff;
+    color: #111;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  button:hover {
+    background: #eee;
+  }
+
+  button:active {
+    background: #ddd;
+  }
+
+  .editor {
+    width: 100%;
+  }
+
+  textarea {
+    display: block;
+    width: 100%;
+    min-height: 380px;
+    padding: 16px;
+    resize: vertical;
+    border: 0;
+    outline: none;
+    background: #fff;
+    color: #111;
+    font: 13px/1.65 monospace;
+    tab-size: 4;
+    white-space: pre;
+    overflow: auto;
+  }
+
+  .output-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 12px;
+    border-top: 1px solid #ccc;
+    border-bottom: 1px solid #ccc;
+    font-size: 12px;
+    font-weight: bold;
+  }
+
+  .output {
+    min-height: 110px;
+    max-height: 350px;
+    overflow: auto;
+    margin: 0;
+    padding: 14px;
+    background: #f7f7f7;
+    color: #111;
+    font: 12px/1.6 monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 600px) {
+    .toolbar {
+      align-items: flex-start;
+    }
+
+    .actions {
+      flex-direction: column;
+    }
+
+    textarea {
+      min-height: 300px;
+    }
+  }
+</style>

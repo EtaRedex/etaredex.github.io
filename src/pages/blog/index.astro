@@ -1,0 +1,23 @@
+---
+import Base from '../../layouts/Base.astro';
+import { getCollection } from 'astro:content';
+
+const entries = (await getCollection('blog', ({ data }) => !data.draft))
+  .sort((a, b) => b.data.date.getTime() - a.data.date.getTime());
+---
+
+<Base title="Writing" description="Short notes on compilers, type systems, and proofs.">
+  <h1>Writing</h1>
+  <p class="lede">Wether it be CS related, fantasy, scifi or poems. I dump all of my writings here.</p>
+  <ul class="entry-list">
+    {entries.map((entry) => (
+      <li>
+        <a href={`/blog/${entry.id}/`}>
+          <span class="title">{entry.data.title}</span>
+          <span class="desc">{entry.data.description}</span>
+          <span class="meta">{entry.data.date.toISOString().slice(0, 10)}</span>
+        </a>
+      </li>
+    ))}
+  </ul>
+</Base>

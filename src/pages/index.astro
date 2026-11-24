@@ -1,0 +1,35 @@
+---
+import type { $brand } from 'astro:schema';
+import Base from '../layouts/Base.astro';
+import { getCollection } from 'astro:content';
+
+const [langs, projects, posts] = await Promise.all([
+  getCollection('langs', ({ data }) => !data.draft),
+  getCollection('projects', ({ data }) => !data.draft),
+  getCollection('blog', ({ data }) => !data.draft),
+]);
+const recent = [...langs, ...projects, ...posts]
+  .sort((a, b) => b.data.date.getTime() - a.data.date.getTime())
+  .slice(0, 4);
+---
+
+<Base title="Index">
+  <p class="lede">
+    Compilers, languages, type systems, ML and fiction.
+  </p>
+  <h2>Recent</h2>
+  <div>
+    <ul class="entry-list">
+      {recent.map((entry) => (
+        <li>
+        <a href={`/${entry.collection}/${entry.id}/`}>
+          <span class="title">{entry.data.title}</span>
+          <span class="meta">
+            {entry.collection} / {entry.data.date.toISOString().slice(0, 10)}
+          </span>
+        </a>
+      </li>
+    ))}
+  </ul>
+</div>
+</Base>

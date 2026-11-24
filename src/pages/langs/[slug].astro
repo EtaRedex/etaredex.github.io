@@ -1,0 +1,30 @@
+---
+import Base from '../../layouts/Base.astro';
+import { getCollection, render, type CollectionEntry } from 'astro:content';
+
+export async function getStaticPaths() {
+  const entries = await getCollection('langs', ({ data }) => !data.draft);
+  return entries.map((entry) => ({
+    params: { slug: entry.id },
+    props: { entry },
+  }));
+}
+
+interface Props { entry: CollectionEntry<'langs'> }
+const { entry } = Astro.props;
+const { title, description, date } = entry.data;
+const { Content } = await render(entry);
+---
+
+<Base title={title} description={description}>
+  <article class="prose">
+    <p class="meta">
+      conlang / {date.toISOString().slice(0, 10)}
+    </p>
+    <h1>{title}</h1>
+    <p class="lede">{description}</p>
+
+    <Content />
+  </article>
+  <p class="note"><a href="/langs/">← all langs</a></p>
+</Base>
