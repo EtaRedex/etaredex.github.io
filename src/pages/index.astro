@@ -1,5 +1,4 @@
 ---
-import type { $brand } from 'astro:schema';
 import Base from '../layouts/Base.astro';
 import { getCollection } from 'astro:content';
 
@@ -14,6 +13,8 @@ const recent = [...langs, ...projects, ...posts]
 ---
 
 <Base title="Index">
+  <img src="/logo.svg" alt="Logo" />
+  <h1>Eta/Redex</h1>
   <p class="lede">
     Compilers, languages, type systems, ML and fiction.
   </p>

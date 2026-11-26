@@ -6,9 +6,9 @@ const entries = (await getCollection('blog', ({ data }) => !data.draft))
   .sort((a, b) => b.data.date.getTime() - a.data.date.getTime());
 ---
 
-<Base title="Writing" description="Short notes on compilers, type systems, and proofs.">
-  <h1>Writing</h1>
-  <p class="lede">Wether it be CS related, fantasy, scifi or poems. I dump all of my writings here.</p>
+<Base title="Blog" description="Short notes on compilers, CS and fiction.">
+  <h1>Blog</h1>
+  <p class="lede">Whether it be CS related, fantasy, scifi or poems. I dump all of my writings here.</p>
   <ul class="entry-list">
     {entries.map((entry) => (
       <li>

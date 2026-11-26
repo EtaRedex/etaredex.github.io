@@ -1,7 +1,7 @@
 ---
 title: "Addar programming language & runtime."
 description: "An experimental systems programming language inspired from Moroccan local dialect darija with a dedicated runtime."
-date: 2025-10-18
+date: 2026-11-24
 stack: ["C++"]
 ---
 

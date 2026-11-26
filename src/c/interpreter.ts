@@ -3,7 +3,7 @@
  *
  * Supported subset:
  *   dar "module";
- *   terz Name { field: Type; ... drja { field = expression; } }
+ *   nasj Name { field: Type; ... drja { field = expression; } }
  *   dor name(a: Type) -> Type { ... }
  *   lmra7 { ... }
  *   dir name: Type = expression;
@@ -11,8 +11,8 @@
  *   literals, names, field access, structure construction, calls,
  *   + - * /, and salon.kteb(...).
  *
- * This is a small tree-walk interpreter for the current example, not a
- * complete implementation or a normative definition of Addar.
+ * This is a small tree-walk interpreter for the current phase.
+ * 
  * AI assistance is used in this part.
  */
 
@@ -37,7 +37,9 @@ export type Expr =
   | { kind: "member"; object: Expr; name: string }
   | { kind: "construct"; name: string; values: Expr[] }
   | { kind: "call"; callee: Expr; args: Expr[] }
-  | { kind: "binary"; op: string; left: Expr; right: Expr };
+  | { kind: "binary"; op: string; left: Expr; right: Expr }
+  | { kind: "range"; start: Expr; end: Expr }
+  | { kind: "rangeopen"; start: Expr; end: Expr};
 
 export type Statement =
   | { kind: "var"; name: string; type: string; value: Expr }
@@ -114,7 +116,21 @@ export function tokenize(source: string): Token[] {
       push("identifier", value, startLine, startColumn); continue;
     }
     const two = source.slice(i, i + 2);
-    if (two === "->") { push("symbol", two, startLine, startColumn); i += 2; column += 2; continue; }
+    const three = source.slice(i, i + 3);
+    if (two === "->") {
+      push("symbol", two, startLine, startColumn);
+      i += 2; column += 2;
+      continue;
+    }
+    if (two === "..") {
+      push("symbol", two, startLine, startColumn);
+      i += 2; column += 2;
+      continue;
+    }
+    if(three === "..=") {
+      push("symbol", three, startLine, startColumn);
+      i += 3; column += 3;
+    }
     if ("{}()[]:;,.=+-*/".includes(c)) { push("symbol", c, startLine, startColumn); i++; column++; continue; }
     throw new AddarError(`Unexpected character '${c}'`);
   }
@@ -126,11 +142,22 @@ class Parser {
   private current = 0;
   constructor(private readonly tokens: Token[]) { }
   private peek(): Token { return this.tokens[this.current]; }
-  private checkVal(value: string): boolean { return this.peek().value === value; }
-  private checkTyp(type: TokenType): boolean { return this.peek().type === type; }
-  private advance(): Token { if (!this.checkTyp("eof")) this.current++; return this.tokens[this.current - 1]; }
+  private checkVal(value: string): boolean { 
+    return this.peek().value === value; 
+  }
+  private checkTyp(type: TokenType): boolean {
+    return this.peek().type === type;
+  }
+  private advance(): Token { 
+    if (!this.checkTyp("eof"))
+      this.current++;
+    return this.tokens[this.current - 1];
+  }
   private match(...values: string[]): boolean {
-    if (values.includes(String(this.peek().value))) { this.advance(); return true; }
+    if (values.includes(String(this.peek().value))) { 
+      this.advance();
+      return true; 
+    }
     return false;
   }
   private expect(value: string): Token {
@@ -148,7 +175,7 @@ class Parser {
         if (!this.checkTyp("string")) throw new AddarError("Expected module string", this.peek());
         const name = String(this.advance().value); this.expect(";");
         declarations.push({ kind: "module", name });
-      } else if (this.match("terz")) declarations.push(this.structDecl());
+      } else if (this.match("nasj")) declarations.push(this.structDecl());
       else if (this.match("dor")) declarations.push(this.functionDecl());
       else if (this.match("lmra7")) declarations.push({ kind: "main", body: this.block() });
       else throw new AddarError(`Unexpected top-level token '${this.peek().value}'`, this.peek());
@@ -194,18 +221,24 @@ class Parser {
     if (this.match("dir")) {
       const name = this.identifier();
       this.expect(":");
-      const type = this.identifier(); this.expect("=");
-      const value = this.expression(); this.expect(";");
+      const type = this.identifier();
+      this.expect("=");
+      const value = this.expression();
+      this.expect(";");
       return { kind: "var", name, type, value };
     }
     if (this.match("rje3")) {
-      const value = this.expression(); this.expect(";");
+      const value = this.expression();
+      this.expect(";");
       return { kind: "return", value };
     }
-    const expr = this.expression(); this.expect(";");
+    const expr = this.expression();
+    this.expect(";");
     return { kind: "expr", expr };
   }
-  private expression(): Expr { return this.additive(); }
+  private expression(): Expr {
+    return this.additive();
+  }
   private additive(): Expr {
     let expr = this.multiplicative();
     while (this.match("+", "-")) {
@@ -230,12 +263,17 @@ class Parser {
         const args: Expr[] = [];
         if (!this.checkVal(")")) do { args.push(this.expression()); } while (this.match(","));
         this.expect(")"); expr = { kind: "call", callee: expr, args };
-      } else break;
-    }
-    return expr;
+      } else if(this.match("..")) 
+        expr = { kind: "range", start: expr, end: this.expression() };
+        return expr;
+      }
   }
   private primary(): Expr {
-    if (this.match("(")) { const e = this.expression(); this.expect(")"); return e; }
+    if (this.match("(")) { 
+      const e = this.expression();
+      this.expect(")");
+      return e;
+    }
     if (this.checkTyp("number") || this.checkTyp("string")) {
       const t = this.advance(); return { kind: "literal", value: t.value as string | number };
     }
@@ -256,17 +294,348 @@ class Environment {
   private values = new Map<string, unknown>();
   constructor(private readonly parent: Environment | null = null) { }
   define(name: string, value: unknown): void {
-    if (this.values.has(name)) throw new AddarError(`'${name}' is already declared in this scope`);
+    if (this.values.has(name))
+      throw new AddarError(`'${name}' is already declared in this scope`);
     this.values.set(name, value);
   }
   get(name: string): unknown {
-    if (this.values.has(name)) return this.values.get(name);
-    if (this.parent) return this.parent.get(name);
+    if (this.values.has(name))
+      return this.values.get(name);
+    if (this.parent)
+      return this.parent.get(name);
     throw new AddarError(`Undefined name '${name}'`);
   }
 }
+
 class ReturnSignal { constructor(readonly value: unknown) { } }
 type RuntimeStruct = { __type: string;[key: string]: unknown };
+
+
+class TypeEnvironment {
+  private types = new Map<string, string>();
+
+  constructor(private readonly parent: TypeEnvironment | null = null) {}
+
+  define(name: string, type: string): void {
+    if (this.types.has(name)) {
+      throw new AddarError(`'${name}' is already declared in this scope`);
+    }
+
+    this.types.set(name, type);
+  }
+
+  get(name: string): string {
+    if (this.types.has(name)) {
+      return this.types.get(name)!;
+    }
+
+    if (this.parent) {
+      return this.parent.get(name);
+    }
+
+    throw new AddarError(`Undefined name '${name}'`);
+  }
+}
+
+
+export class AddarTypeChecker {
+  private structs = new Map<string, StructDecl>();
+  private functions = new Map<string, FunctionDecl>();
+
+  private returnType: string | null = null;
+
+  private readonly primitiveTypes = new Set([
+    "ra9m",
+    "ktba",
+    "wach",
+  ]);
+
+  constructor(private readonly program: Program) {}
+
+  check(): void {
+    let main: Extract<Program["declarations"][number], { kind: "main" }> | undefined;
+
+    // First pass: collect declarations.
+    // This permits functions and structures to refer to declarations
+    // that appear later in the source file.
+    for (const declaration of this.program.declarations) {
+      if (declaration.kind === "struct") {
+        if (this.structs.has(declaration.name)) {
+          throw new AddarError(`Structure '${declaration.name}' is already declared`);
+        }
+
+        this.structs.set(declaration.name, declaration);
+      }
+
+      else if (declaration.kind === "function") {
+        if (this.functions.has(declaration.name)) {
+          throw new AddarError(`Function '${declaration.name}' is already declared`);
+        }
+
+        this.functions.set(declaration.name, declaration);
+      }
+
+      else if (declaration.kind === "main") {
+        if (main) {
+          throw new AddarError("Only one lmra7 entry section is allowed");
+        }
+
+        main = declaration;
+      }
+    }
+
+    if (!main) {
+      throw new AddarError("No lmra7 entry section found");
+    }
+
+    // Validate declared types.
+    for (const struct of this.structs.values()) {
+      for (const field of struct.fields) {
+        this.checkTypeName(field.type);
+      }
+    }
+
+    for (const fn of this.functions.values()) {
+      for (const parameter of fn.params) {
+        this.checkTypeName(parameter.type);
+      }
+
+      this.checkTypeName(fn.returnType);
+    }
+
+    // Second pass: check function bodies.
+    for (const fn of this.functions.values()) {
+      const env = new TypeEnvironment();
+
+      for (const parameter of fn.params) {
+        env.define(parameter.name, parameter.type);
+      }
+
+      this.returnType = fn.returnType;
+      this.checkBlock(fn.body, env);
+    }
+
+    // Third pass: check the entry block.
+    this.returnType = null;
+    this.checkBlock(main.body, new TypeEnvironment());
+  }
+
+  private checkTypeName(type: string): void {
+    if (this.primitiveTypes.has(type)) return;
+    if (this.structs.has(type)) return;
+
+    throw new AddarError(`Unknown type '${type}'`);
+  }
+
+  private checkBlock(statements: Statement[], env: TypeEnvironment): void {
+    for (const statement of statements) {
+      this.checkStatement(statement, env);
+    }
+  }
+
+  private checkStatement(statement: Statement, env: TypeEnvironment): void {
+    if (statement.kind === "var") {
+      this.checkTypeName(statement.type);
+
+      const actualType = this.checkExpr(statement.value, env);
+
+      if (actualType !== statement.type) {
+        throw new AddarError(
+          `Type mismatch: '${statement.name}' expects ${statement.type}, received ${actualType}`
+        );
+      }
+
+      env.define(statement.name, statement.type);
+      return;
+    }
+
+    if (statement.kind === "return") {
+      if (!this.returnType) {
+        throw new AddarError("Cannot return from the lmra7 entry section");
+      }
+
+      const actualType = this.checkExpr(statement.value, env);
+
+      if (actualType !== this.returnType) {
+        throw new AddarError(
+          `Return type mismatch: expected ${this.returnType}, received ${actualType}`
+        );
+      }
+
+      return;
+    }
+
+    this.checkExpr(statement.expr, env);
+  }
+
+  private checkExpr(expr: Expr, env: TypeEnvironment): string {
+    switch (expr.kind) {
+      case "literal": {
+        if (typeof expr.value === "number") return "ra9m";
+        if (typeof expr.value === "string") return "ktba";
+        if (typeof expr.value === "boolean") return "wach";
+
+        throw new AddarError("Unsupported literal type");
+      }
+
+      case "name":
+        return env.get(expr.name);
+
+      case "member": {
+        const objectType = this.checkExpr(expr.object, env);
+        const definition = this.structs.get(objectType);
+
+        if (!definition) {
+          throw new AddarError(
+            `Type '${objectType}' has no accessible field '${expr.name}'`
+          );
+        }
+
+        const field = definition.fields.find(f => f.name === expr.name);
+
+        if (!field) {
+          throw new AddarError(
+            `Structure '${objectType}' has no field '${expr.name}'`
+          );
+        }
+
+        return field.type;
+      }
+
+      case "construct":
+        return this.checkConstruct(expr, env);
+
+      case "call":
+        return this.checkCall(expr, env);
+
+      case "binary": {
+        const left = this.checkExpr(expr.left, env);
+        const right = this.checkExpr(expr.right, env);
+
+        if (left !== right) {
+          throw new AddarError(
+            `Operator '${expr.op}' requires compatible operands, received ${left} and ${right}`
+          );
+        }
+
+        if (expr.op === "+" && (left === "ra9m" || left === "ktba")) {
+          return left;
+        }
+
+        if (["-", "*", "/"].includes(expr.op) && left === "ra9m") {
+          return "ra9m";
+        }
+
+        throw new AddarError(
+          `Operator '${expr.op}' is not defined for type '${left}'`
+        );
+      }
+      case "range": {
+        const left = this.checkExpr(expr.start, env);
+        const right = this.checkExpr(expr.end, env);
+        
+        if (left !== "ra9m" || right !== "ra9m") {
+          throw new AddarError(
+            `Range operator '..' requires ra9m operands, received ${left} and ${right}`
+          );
+        }
+        return "range";
+      }
+      case "rangeopen": {
+        const left = this.checkExpr(expr.start, env);
+        const right = this.checkExpr(expr.end, env);
+        
+        if (left !== "ra9m" || right !== "ra9m") {
+          throw new AddarError(
+            `Range operator '..' requires ra9m operands, received ${left} and ${right}`
+          );
+        }
+        return "rangeopen";
+      }
+
+    }
+  }
+
+  private checkConstruct(
+    expr: Extract<Expr, { kind: "construct" }>,
+    env: TypeEnvironment
+  ): string {
+    const definition = this.structs.get(expr.name);
+
+    if (!definition) {
+      throw new AddarError(`Unknown structure '${expr.name}'`);
+    }
+
+    if (expr.values.length > definition.fields.length) {
+      throw new AddarError(
+        `${expr.name} accepts at most ${definition.fields.length} positional field values`
+      );
+    }
+
+    definition.fields.forEach((field, index) => {
+      if (index < expr.values.length) {
+        const actualType = this.checkExpr(expr.values[index], env);
+
+        if (actualType !== field.type) {
+          throw new AddarError(
+            `Field '${expr.name}.${field.name}' expects ${field.type}, received ${actualType}`
+          );
+        }
+      }
+      else if (!(field.name in definition.defaults)) {
+        throw new AddarError(
+          `Missing value for field '${field.name}' in ${expr.name}`
+        );
+      }
+      else {
+        const defaultType = this.checkExpr(definition.defaults[field.name], env);
+
+        if (defaultType !== field.type) {
+          throw new AddarError(
+            `Default value for '${expr.name}.${field.name}' expects ${field.type}, received ${defaultType}`
+          );
+        }
+      }
+    });
+
+    return expr.name;
+  }
+
+  private checkCall(
+    expr: Extract<Expr, { kind: "call" }>,
+    env: TypeEnvironment
+  ): string {
+    if (expr.callee.kind !== "name") {
+      throw new AddarError("Only named functions are callable");
+    }
+
+    const name = expr.callee.name;
+    const fn = this.functions.get(name);
+
+    if (!fn) {
+      throw new AddarError(`Unknown function '${name}'`);
+    }
+
+    if (expr.args.length !== fn.params.length) {
+      throw new AddarError(
+        `${fn.name} expects ${fn.params.length} arguments, received ${expr.args.length}`
+      );
+    }
+
+    fn.params.forEach((parameter, index) => {
+      const actualType = this.checkExpr(expr.args[index], env);
+
+      if (actualType !== parameter.type) {
+        throw new AddarError(
+          `Argument '${parameter.name}' expects ${parameter.type}, received ${actualType}`
+        );
+      }
+    });
+
+    return fn.returnType;
+  }
+}
+
 
 export class AddarInterpreter {
   private structs = new Map<string, StructDecl>();
@@ -311,7 +680,8 @@ export class AddarInterpreter {
       case "literal": return expr.value;
       case "name": return env.get(expr.name);
       case "member": {
-        if (expr.object.kind === "name" && expr.object.name === "salon") return { __builtin: "salon", member: expr.name };
+        if (expr.object.kind === "name" && expr.object.name === "salon")
+          return { __builtin: "salon", member: expr.name };
         const object = this.evaluate(expr.object, env) as Record<string, unknown> | null;
         if (!object || !(expr.name in object)) throw new AddarError(`Value has no field '${expr.name}'`);
         return object[expr.name];
@@ -347,11 +717,6 @@ export class AddarInterpreter {
     return result;
   }
   private call(expr: Extract<Expr, { kind: "call" }>, env: Environment): unknown {
-    if (expr.callee.kind === "member" && expr.callee.object.kind === "name" &&
-      expr.callee.object.name === "salon" && expr.callee.name === "kteb") {
-      this.write(expr.args.map(arg => this.stringify(this.evaluate(arg, env))).join(" "));
-      return null;
-    }
     if (expr.callee.kind !== "name") throw new AddarError("Only named functions and salon.kteb are callable");
     const fn = this.functions.get(expr.callee.name);
     if (!fn) throw new AddarError(`Unknown function '${expr.callee.name}'`);
@@ -378,16 +743,6 @@ export class AddarInterpreter {
       return `${object.__type} { ${definition?.fields.map(f => `${f.name}: ${this.stringify(object[f.name])}`).join(", ") ?? ""} }`;
     }
     return String(value);
-  }
-  public dumpDebugInfo(): void {
-    // to check later
-
-  }
-  public dumpTokens(): Array<string> {
-    return this.program.declarations.map(d => JSON.stringify(d, null, 2));
-  }
-  public dumpAst(): Array<string> {
-    return this.program.declarations.map(d => JSON.stringify(d, null, 2));
   }
 }
 

@@ -3,7 +3,7 @@
   /* Paper and ink */
   --paper: #f8f6f0;
   --paper-shadow: #efede6;
-  --ink: #242a32;
+  --ink: #550022ff;
   --ink-soft: #535b65;
   --ink-faint: #858a90;
 
@@ -49,7 +49,6 @@ body {
   min-height: 100vh;
 
   background: var(--paper);
-  color: var(--ink);
 
   font-family: var(--serif);
   font-size: 1.125rem;

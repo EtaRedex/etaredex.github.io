@@ -2,7 +2,7 @@
 const links = [
   { href: '/', label: 'index' },
   { href: '/projects', label: 'projects' },
-  { href: '/blog', label: 'writing' },
+  { href: '/blog', label: 'blog' },
   { href: '/addar', label: 'addar' },
   { href: '/langs', label: 'langs' },
   { href: '/about', label: 'about' },
@@ -16,7 +16,9 @@ const current = (href: string) =>
 
 <header class="site-head">
   <nav aria-label="Main">
-    <a class="mark" href="/">Eta/Redex</a>
+    <a href="/">
+        <img src="/logo.svg" width="32" height="32"/><p>Eta/Redex</p>
+    </a>
     <ul>
       {links.map(({ href, label }) => (
         <li>

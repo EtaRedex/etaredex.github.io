@@ -2,10 +2,10 @@
 import Base from '../../layouts/Base.astro';
 import { getCollection } from 'astro:content';
 
-const [posts] = await Promise.all([
+const [addar] = await Promise.all([
   getCollection('addar', ({ data }) => !data.draft),
 ]);
-const recent = [...posts]
+const recent = [...addar]
   .sort((a, b) => b.data.date.getTime() - a.data.date.getTime())
   .slice(0, 4);
 ---
