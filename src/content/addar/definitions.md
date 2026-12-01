@@ -1,7 +1,7 @@
 ---
 title: "Addar programming language syntax overview and structure of a valid program."
 description: "Discussing the syntax and what makes a program valid in Addar."
-date: 2026-11-25
+date: 2026-11-28
 ---
 
 ## NOTE

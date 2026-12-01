@@ -20,6 +20,9 @@ const { Content } = await render(entry);
   <article class="prose">
     <p class="meta">writing / {date.toISOString().slice(0, 10)}</p>
     <h1>{title}</h1>
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+      {entry.data.tags?.map((tag) => <a href={`/tags/${tag}/`} class="lede">{tag}</a>)}
+    </div>
     <p class="lede">{description}</p>
     <Content />
   </article>

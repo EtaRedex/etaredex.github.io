@@ -1,22 +1,5 @@
-/*
- * Borwser demo interpreter.
- *
- * Supported subset:
- *   dar "module";
- *   nasj Name { field: Type; ... drja { field = expression; } }
- *   dor name(a: Type) -> Type { ... }
- *   lmra7 { ... }
- *   dir name: Type = expression;
- *   rje3 expression;
- *   literals, names, field access, structure construction, calls,
- *   + - * /, and salon.kteb(...).
- *
- * This is a small tree-walk interpreter for the current phase.
- * 
- * AI assistance is used in this part.
- */
-
 export type TokenType = "identifier" | "number" | "string" | "symbol" | "eof";
+
 export interface Token {
   type: TokenType;
   value: string | number;
@@ -25,741 +8,1990 @@ export interface Token {
 }
 
 export class AddarError extends Error {
-  constructor(message: string, token?: Token) {
-    super(token ? `${message} (line ${token.line}, column ${token.column})` : message);
+  constructor(message: string, token?: Token, phase: "frontend" | "backend" | null = "frontend") {
+    const location = token ? ` (line ${token.line}, column ${token.column})` : "";
+    super(`[${phase}] ${message}${location}`);
     this.name = "AddarError";
   }
 }
 
+export interface Block {
+  statements: Statement[];
+}
+
 export type Expr =
-  | { kind: "literal"; value: string | number }
-  | { kind: "name"; name: string }
-  | { kind: "member"; object: Expr; name: string }
-  | { kind: "construct"; name: string; values: Expr[] }
-  | { kind: "call"; callee: Expr; args: Expr[] }
-  | { kind: "binary"; op: string; left: Expr; right: Expr }
-  | { kind: "range"; start: Expr; end: Expr }
-  | { kind: "rangeopen"; start: Expr; end: Expr};
+  | LiteralExpr
+  | NameExpr
+  | UnaryExpr
+  | BinaryExpr
+  | CallExpr
+  | MemberExpr
+  | ConstructExpr
+  | RangeExpr
+  | IfExpr;
+
+export interface LiteralExpr {
+  kind: "literal";
+  value: string | number | boolean;
+}
+
+export interface NameExpr {
+  kind: "name";
+  name: string;
+}
+
+export interface UnaryExpr {
+  kind: "unary";
+  op: string;
+  operand: Expr;
+}
+
+export interface BinaryExpr {
+  kind: "binary";
+  op: string;
+  left: Expr;
+  right: Expr;
+}
+
+export interface CallExpr {
+  kind: "call";
+  callee: Expr;
+  args: Expr[];
+}
+
+export interface MemberExpr {
+  kind: "member";
+  object: Expr;
+  name: string;
+}
+
+export interface ConstructExpr {
+  kind: "construct";
+  name: string;
+  values: Expr[];
+}
+
+export interface RangeExpr {
+  kind: "range";
+  start?: Expr;
+  end?: Expr;
+  inclusive: boolean;
+}
+
+export interface ArrExpr {
+    kind: "array";
+    size: number;
+    elements: Expr[];
+}
+
+export interface IfExpr {
+  kind: "if";
+  condition: Expr;
+  thenBlock: Block;
+  elseBlock?: Block;
+}
+
+export interface IfStmt {
+  kind: "if";
+  condition: Expr;
+  thenBlock: Block;
+  elseBlock?: Block;
+}
 
 export type Statement =
-  | { kind: "var"; name: string; type: string; value: Expr }
-  | { kind: "return"; value: Expr }
-  | { kind: "expr"; expr: Expr };
+  | VarStmt
+  | ReturnStmt
+  | ExprStmt
+  | ForStmt
+  | WhileStmt
+  | IfStmt;
 
-export interface Field { name: string; type: string }
+export interface VarStmt {
+  kind: "var";
+  name: string;
+  type: string;
+  value: Expr;
+  mutable: boolean;
+}
+
+export interface ReturnStmt {
+  kind: "return";
+  value?: Expr;
+}
+
+export interface ExprStmt {
+  kind: "expr";
+  expr: Expr;
+}
+
+export interface ForStmt {
+  kind: "for";
+  variable: string;
+  iterable: Expr;
+  body: Block;
+}
+
+export interface WhileStmt {
+  kind: "while";
+  condition: Expr;
+  body: Block;
+}
+
+export interface Field {
+  name: string;
+  type: string;
+}
+
 export interface StructDecl {
-  kind: "struct"; name: string; fields: Field[]; defaults: Record<string, Expr>;
+  kind: "struct";
+  name: string;
+  fields: Map<string, string>;
+  defaults: Record<string, Expr>;
 }
+
 export interface FunctionDecl {
-  kind: "function"; name: string; params: Field[]; returnType: string; body: Statement[];
+  kind: "function";
+  name: string;
+  params: Field[];
+  returnType: string;
+  body: Block;
 }
+
+export interface MainDecl {
+  kind: "main";
+  body: Block;
+}
+
+export interface ModuleDecl {
+  kind: "module";
+  name: string;
+}
+
 export interface Program {
   kind: "program";
-  declarations: Array<StructDecl | FunctionDecl | { kind: "main"; body: Statement[] } | { kind: "module"; name: string }>;
+  main: MainDecl;
+  declarations: Array<StructDecl | FunctionDecl | MainDecl | ModuleDecl>;
 }
+
+const MULTI_CHAR_SYMBOLS = [
+  "..=",
+  "->",
+  "==",
+  "!=",
+  "<=",
+  ">=",
+  "<<",
+  ">>",
+  "&&",
+  "||",
+  "..",
+] as const;
+
+const SINGLE_CHAR_SYMBOLS = new Set(
+  "{}()[]:;,.=+-*/%<>!&|^~@"
+);
 
 export function tokenize(source: string): Token[] {
   const tokens: Token[] = [];
-  let i = 0, line = 1, column = 1;
-  const push = (type: TokenType, value: string | number, l: number, c: number) =>
-    tokens.push({ type, value, line: l, column: c });
+  let index = 0;
+  let line = 1;
+  let column = 1;
 
-  while (i < source.length) {
-    const c = source[i], startLine = line, startColumn = column;
-    if (c === " " || c === "\t" || c === "\r") { i++; column++; continue; }
-    if (c === "\n") { i++; line++; column = 1; continue; }
-    if (c === "/" && source[i + 1] === "/") {
-      while (i < source.length && source[i] !== "\n") { i++; column++; }
+  const current = (offset = 0) => source[index + offset] ?? "";
+  const advance = () => {
+    const char = current();
+    index++;
+    if (char === "\n") {
+      line++;
+      column = 1;
+    } else {
+      column++;
+    }
+    return char;
+  };
+
+  const push = (
+    type: TokenType,
+    value: string | number,
+    tokenLine: number,
+    tokenColumn: number,
+  ) => tokens.push({ type, value, line: tokenLine, column: tokenColumn });
+
+  const isDigit = (c: string) => c >= "0" && c <= "9";
+  const isIdentifierStart = (c: string) =>
+    (c >= "a" && c <= "z") ||
+    (c >= "A" && c <= "Z") ||
+    c === "_";
+  const isIdentifierPart = (c: string) =>
+    isIdentifierStart(c) || isDigit(c);
+
+  while (index < source.length) {
+    const c = current();
+    const tokenLine = line;
+    const tokenColumn = column;
+
+    if (c === " " || c === "\t" || c === "\r") {
+      advance();
       continue;
     }
+
+    if (c === "\n") {
+      advance();
+      continue;
+    }
+
+    if (c === "/" && current(1) === "/") {
+      while (index < source.length && current() !== "\n") advance();
+      continue;
+    }
+
+    if (c === "/" && current(1) === "*") {
+      advance();
+      advance();
+      while (index < source.length && !(current() === "*" && current(1) === "/")) {
+        advance();
+      }
+      if (index >= source.length) {
+        throw new AddarError("Unterminated block comment", {
+          type: "eof", value: "<eof>", line, column,
+        });
+      }
+      advance();
+      advance();
+      continue;
+    }
+
+    // String literal.
     if (c === '"') {
-      i++; column++;
+      advance();
       let value = "";
-      while (i < source.length && source[i] !== '"') {
-        if (source[i] === "\n") throw new AddarError("Unterminated string literal", { type: "eof", value: "", line: startLine, column: startColumn });
-        if (source[i] === "\\") {
-          i++; column++;
-          const e = source[i];
-          const escapes: Record<string, string> = { n: "\n", t: "\t", r: "\r", '"': '"', "\\": "\\" };
-          if (!(e in escapes)) throw new AddarError(`Unknown escape sequence \\${e}`);
-          value += escapes[e]; i++; column++;
-        } else { value += source[i++]; column++; }
-      }
-      if (source[i] !== '"') throw new AddarError("Unterminated string literal");
-      i++; column++; push("string", value, startLine, startColumn); continue;
-    }
-    if (/[0-9]/.test(c)) {
-      let value = "";
-      while (/[0-9]/.test(source[i] ?? "")) { value += source[i++]; column++; }
-      if (source[i] === "." && /[0-9]/.test(source[i + 1] ?? "")) {
-        value += source[i++]; column++;
-        while (/[0-9]/.test(source[i] ?? "")) { value += source[i++]; column++; }
-      }
-      push("number", Number(value), startLine, startColumn); continue;
-    }
-    if (c === '-') {
-      // negative numbers
-      if (/[0-9]/.test(source[i + 1] ?? "")) {
-        i++; column++;
-        let value = "";
-        while (/[0-9]/.test(source[i] ?? "")) { value += source[i++]; column++; }
-        if (source[i] === "." && /[0-9]/.test(source[i + 1] ?? "")) {
-          value += source[i++]; column++;
-          while (/[0-9]/.test(source[i] ?? "")) { value += source[i++]; column++; }
+      let closed = false;
+
+      while (index < source.length) {
+        const ch = current();
+
+        if (ch === '"') {
+          advance();
+          closed = true;
+          break;
         }
-        push("number", -Number(value), startLine, startColumn); continue;
+
+        if (ch === "\n") {
+          throw new AddarError("Unterminated string literal", {
+            type: "string", value, line: tokenLine, column: tokenColumn,
+          });
+        }
+
+        if (ch === "\\") {
+          advance();
+          const escaped = current();
+          const escapes: Record<string, string> = {
+            n: "\n",
+            t: "\t",
+            r: "\r",
+            '"': '"',
+            "\\": "\\",
+            "0": "\0",
+          };
+
+          if (!(escaped in escapes)) {
+            throw new AddarError(`Unknown escape sequence \\${escaped}`, {
+              type: "string", value, line, column,
+            });
+          }
+
+          value += escapes[escaped];
+          advance();
+          continue;
+        }
+
+        value += advance();
+      }
+
+      if (!closed) {
+        throw new AddarError("Unterminated string literal", {
+          type: "string", value, line: tokenLine, column: tokenColumn,
+        });
+      }
+
+      push("string", value, tokenLine, tokenColumn);
+      continue;
+    }
+
+    if (isDigit(c)) {
+      let text = "";
+      while (isDigit(current())) text += advance();
+
+      if (current() === "." && isDigit(current(1))) {
+        text += advance();
+        while (isDigit(current())) text += advance();
+      }
+
+      const value = Number(text);
+      if (!Number.isFinite(value)) {
+        throw new AddarError(`Invalid numeric literal '${text}'`, {
+          type: "number", value: text, line: tokenLine, column: tokenColumn,
+        });
+      }
+
+      push("number", value, tokenLine, tokenColumn);
+      continue;
+    }
+
+    if (isIdentifierStart(c)) {
+      let value = "";
+      while (isIdentifierPart(current())) value += advance();
+      push("identifier", value, tokenLine, tokenColumn);
+      continue;
+    }
+
+    let matched: string | undefined;
+    for (const symbol of MULTI_CHAR_SYMBOLS) {
+      if (source.startsWith(symbol, index)) {
+        matched = symbol;
+        break;
       }
     }
-    if (/[A-Za-z_]/.test(c)) {
-      let value = "";
-      while (/[A-Za-z0-9_]/.test(source[i] ?? "")) { value += source[i++]; column++; }
-      push("identifier", value, startLine, startColumn); continue;
-    }
-    const two = source.slice(i, i + 2);
-    const three = source.slice(i, i + 3);
-    if (two === "->") {
-      push("symbol", two, startLine, startColumn);
-      i += 2; column += 2;
+
+    if (matched) {
+      for (let n = 0; n < matched.length; n++) advance();
+      push("symbol", matched, tokenLine, tokenColumn);
       continue;
     }
-    if (two === "..") {
-      push("symbol", two, startLine, startColumn);
-      i += 2; column += 2;
+
+    if (SINGLE_CHAR_SYMBOLS.has(c)) {
+      advance();
+      push("symbol", c, tokenLine, tokenColumn);
       continue;
     }
-    if(three === "..=") {
-      push("symbol", three, startLine, startColumn);
-      i += 3; column += 3;
-    }
-    if ("{}()[]:;,.=+-*/".includes(c)) { push("symbol", c, startLine, startColumn); i++; column++; continue; }
-    throw new AddarError(`Unexpected character '${c}'`);
+
+    throw new AddarError(`Unexpected character '${c}'`, {
+      type: "symbol", value: c, line: tokenLine, column: tokenColumn,
+    });
   }
-  tokens.push({ type: "eof", value: "<eof>", line, column });
+
+  tokens.push({ type: "eof", value: "<EOF>", line, column });
   return tokens;
 }
 
 class Parser {
   private current = 0;
-  constructor(private readonly tokens: Token[]) { }
-  private peek(): Token { return this.tokens[this.current]; }
-  private checkVal(value: string): boolean { 
-    return this.peek().value === value; 
+  private mainDec: MainDecl | null = null;
+
+  constructor(private readonly tokens: Token[]) {}
+
+  private peek(offset = 0): Token {
+    return this.tokens[Math.min(this.current + offset, this.tokens.length - 1)];
   }
-  private checkTyp(type: TokenType): boolean {
+
+  private isAtEnd(): boolean {
+    return this.peek().type === "eof";
+  }
+
+  private check(value: string): boolean {
+    return String(this.peek().value) === value;
+  }
+
+  private checkType(type: TokenType): boolean {
     return this.peek().type === type;
   }
-  private advance(): Token { 
-    if (!this.checkTyp("eof"))
-      this.current++;
-    return this.tokens[this.current - 1];
+
+  private advance(): Token {
+    const token = this.peek();
+    if (!this.isAtEnd()) this.current++;
+    return token;
   }
+
   private match(...values: string[]): boolean {
-    if (values.includes(String(this.peek().value))) { 
-      this.advance();
-      return true; 
-    }
-    return false;
+    if (!values.some(value => this.check(value))) return false;
+    this.advance();
+    return true;
   }
+
   private expect(value: string): Token {
-    if (this.checkVal(value)) return this.advance();
-    throw new AddarError(`Expected '${value}', found '${this.peek().value}'`, this.peek());
+    if (this.check(value)) return this.advance();
+    throw new AddarError(
+      `Expected '${value}', found '${this.peek().value}'`,
+      this.peek(),
+    );
   }
-  private identifier(): string {
-    if (this.checkTyp("identifier")) return String(this.advance().value);
-    throw new AddarError("Expected an identifier", this.peek());
+
+  private expectType(type: TokenType, message: string): Token {
+    if (this.checkType(type)) return this.advance();
+    throw new AddarError(message, this.peek());
   }
+
+  private identifier(message = "Expected an identifier"): string {
+    return String(this.expectType("identifier", message).value);
+  }
+
   parse(): Program {
     const declarations: Program["declarations"] = [];
-    while (!this.checkTyp("eof")) {
+
+    while (!this.isAtEnd()) {
       if (this.match("dar")) {
-        if (!this.checkTyp("string")) throw new AddarError("Expected module string", this.peek());
-        const name = String(this.advance().value); this.expect(";");
+        const name = String(this.expectType("string", "Expected module string").value);
+        this.expect(";");
         declarations.push({ kind: "module", name });
-      } else if (this.match("nasj")) declarations.push(this.structDecl());
-      else if (this.match("dor")) declarations.push(this.functionDecl());
-      else if (this.match("lmra7")) declarations.push({ kind: "main", body: this.block() });
-      else throw new AddarError(`Unexpected top-level token '${this.peek().value}'`, this.peek());
+      } else if (this.match("nasj")) {
+        declarations.push(this.parseStruct());
+      } else if (this.match("dor")) {
+        declarations.push(this.parseFunction());
+      } else if (this.match("lmra7")) {
+        if (this.mainDec) {
+          throw new AddarError("Only one entry (lmra7) function allowed", this.peek());
+        }
+        this.mainDec = { kind: "main", body: this.parseBlock() };
+      } else {
+        throw new AddarError(
+          `Unexpected top-level token '${this.peek().value}'`,
+          this.peek(),
+        );
+      }
     }
-    return { kind: "program", declarations };
+
+    return { kind: "program", main: this.mainDec, declarations };
   }
-  private structDecl(): StructDecl {
-    const name = this.identifier(); this.expect("{");
 
+  private parseStruct(): StructDecl {
+    const name = this.identifier("Expected structure name");
+    this.expect("{");
 
-    const fields: Field[] = []; const defaults: Record<string, Expr> = {};
-    while (!this.checkVal("}") && !this.checkTyp("eof")) {
+    const fields: Map<string, string> = new Map();
+    const defaults: Record<string, Expr> = {};
+
+    while (!this.check("}") && !this.isAtEnd()) {
       if (this.match("drja")) {
         this.expect("{");
-        while (!this.checkVal("}") && !this.checkTyp("eof")) {
-          const field = this.identifier(); this.expect("="); defaults[field] = this.expression(); this.expect(";");
+        while (!this.check("}") && !this.isAtEnd()) {
+          const field = this.identifier("Expected default field name");
+          this.expect("=");
+          defaults[field] = this.parseExpression();
+          this.expect(";");
         }
         this.expect("}");
       } else {
-        const field = this.identifier(); this.expect(":"); const type = this.identifier(); this.expect(";");
-        fields.push({ name: field, type });
+        const field = this.identifier("Expected field name");
+        this.expect(":");
+        const type = this.identifier("Expected field type");
+        this.expect(";");
+        fields.set(field, type);
       }
     }
-    this.expect("}"); this.match(";");
+
+    this.expect("}");
+    this.match(";");
     return { kind: "struct", name, fields, defaults };
   }
-  private functionDecl(): FunctionDecl {
-    const name = this.identifier(); this.expect("("); const params: Field[] = [];
-    if (!this.checkVal(")")) do {
-      const param = this.identifier(); this.expect(":"); const type = this.identifier();
-      params.push({ name: param, type });
-    } while (this.match(","));
-    this.expect(")"); this.expect("->"); const returnType = this.identifier();
-    const body = this.block(); this.match(";");
+
+  private parseFunction(): FunctionDecl {
+    const name = this.identifier("Expected function name");
+    this.expect("(");
+
+    const params: Field[] = [];
+    if (!this.check(")")) {
+      do {
+        const param = this.identifier("Expected parameter name");
+        this.expect(":");
+        const type = this.identifier("Expected parameter type");
+        params.push({ name: param, type });
+      } while (this.match(","));
+    }
+
+    this.expect(")");
+    this.expect("->");
+    const returnType = this.identifier("Expected return type");
+    const body = this.parseBlock();
+    this.match(";");
+
     return { kind: "function", name, params, returnType, body };
   }
-  private block(): Statement[] {
-    this.expect("{"); const statements: Statement[] = [];
-    while (!this.checkVal("}") && !this.checkTyp("eof")) statements.push(this.statement());
-    this.expect("}"); return statements;
-  }
-  private statement(): Statement {
-    if (this.match("dir")) {
-      const name = this.identifier();
-      this.expect(":");
-      const type = this.identifier();
-      this.expect("=");
-      const value = this.expression();
-      this.expect(";");
-      return { kind: "var", name, type, value };
+
+  private parseBlock(): Block {
+    this.expect("{");
+    const statements: Statement[] = [];
+
+    while (!this.check("}") && !this.isAtEnd()) {
+      statements.push(this.parseStatement());
     }
+
+    this.expect("}");
+    return { statements };
+  }
+
+  private parseStatement(): Statement {
+    if (this.match("dir")) {
+      const name = this.identifier("Expected variable name");
+      this.expect(":");
+      const type = this.identifier("Expected variable type"); 
+      this.expect("=");
+      const value = this.parseExpression();
+      this.expect(";");
+      return { kind: "var", name, type, value, mutable: false };
+    }
+
     if (this.match("rje3")) {
-      const value = this.expression();
+      const value = this.check(";") ? undefined : this.parseExpression();
       this.expect(";");
       return { kind: "return", value };
     }
-    const expr = this.expression();
-    this.expect(";");
+
+    if (this.match("aawd")) {
+      const variable = this.identifier("Expected loop variable");
+      this.expect("f");
+      const iterable = this.parseExpression();
+      const body = this.parseBlock();
+      this.expect(";");
+      return { kind: "for", variable, iterable, body };
+    }
+
+    if (this.match("ila")) {
+        console.log(this.peek());
+        const l = this.parseIfExpression();
+        this.expect(";");
+        return l;
+    }
+
+    const expr = this.parseExpression();
+    // Permit a final expression without ';' immediately before a block close.
+    if (!this.match(";") && !this.check("}")) {
+      throw new AddarError("Expected ';' after expression", this.peek());
+    }
     return { kind: "expr", expr };
   }
-  private expression(): Expr {
-    return this.additive();
-  }
-  private additive(): Expr {
-    let expr = this.multiplicative();
-    while (this.match("+", "-")) {
-      const op = String(this.tokens[this.current - 1].value);
-      expr = { kind: "binary", op, left: expr, right: this.multiplicative() }; 
-    }
-    return expr;
-  }
-  private multiplicative(): Expr {
-    let expr = this.postfix();
-    while (this.match("*", "/")) {
-      const op = String(this.tokens[this.current - 1].value);
-      expr = { kind: "binary", op, left: expr, right: this.postfix() };
-    }
-    return expr;
-  }
-  private postfix(): Expr {
-    let expr = this.primary();
+
+  /*
+   * Pratt parser.
+   * Each infix operator has a left and right binding power.
+   * Higher binding power means tighter binding.
+   */
+  private readonly bindingPower: Record<string, [number, number]> = {
+    "=": [10, 9], // right-associative assignment
+    "||": [20, 21],
+    "&&": [30, 31],
+    "|": [35, 36],
+    "^": [37, 38],
+    "&": [39, 40],
+    "==": [45, 46],
+    "!=": [45, 46],
+    "<": [50, 51],
+    "<=": [50, 51],
+    ">": [50, 51],
+    ">=": [50, 51],
+    "<<": [55, 56],
+    ">>": [55, 56],
+    "..": [60, 61],
+    "..=": [60, 61],
+    "+": [70, 71],
+    "-": [70, 71],
+    "*": [80, 81],
+    "/": [80, 81],
+    "%": [80, 81],
+  };
+
+  private parseExpression(mbp = 0): Expr {
+    let left = this.parsePrefix();
+
     while (true) {
-      if (this.match(".")) expr = { kind: "member", object: expr, name: this.identifier() };
-      else if (this.match("(")) {
-        const args: Expr[] = [];
-        if (!this.checkVal(")")) do { args.push(this.expression()); } while (this.match(","));
-        this.expect(")"); expr = { kind: "call", callee: expr, args };
-      } else if(this.match("..")) 
-        expr = { kind: "range", start: expr, end: this.expression() };
-        return expr;
+      // Postfix operators bind more tightly than every infix operator.
+      if (this.check("(") && 100 >= mbp) {
+        left = this.parseCall(left);
+        continue;
       }
+
+      if (this.match(".")) {
+        if (100 < mbp) break;
+        left = {
+          kind: "member",
+          object: left,
+          name: this.identifier("Expected member name after '.'"),
+        };
+        continue;
+      }
+
+      const op = String(this.peek().value);
+      const bp = this.bindingPower[op];
+      if (!bp || bp[0] < mbp) break;
+
+      this.advance();
+
+      if (op === ".." || op === "..=") {
+        // Ranges are non-associative: a..b..c is rejected.
+        const end = this.isRangeTerminator() ? undefined : this.parseExpression(bp[1]);
+        left = {
+          kind: "range",
+          start: left,
+          end,
+          inclusive: op === "..=",
+        };
+
+        if (this.check("..") || this.check("..=")) {
+          throw new AddarError("Range operators cannot be chained", this.peek());
+        }
+        continue;
+      }
+
+      const right = this.parseExpression(bp[1]);
+      left = { kind: "binary", op, left, right };
+    }
+
+    return left;
   }
-  private primary(): Expr {
-    if (this.match("(")) { 
-      const e = this.expression();
+
+  private parsePrefix(): Expr {
+    if (this.match("!", "-", "+", "~")) {
+      const op = String(this.tokens[this.current - 1].value);
+      return { kind: "unary", op, operand: this.parseExpression(90) };
+    }
+
+    // Open-start ranges: ..end, ..=end, .. and ..=
+    if (this.match("..", "..=")) {
+      const op = String(this.tokens[this.current - 1].value);
+      const end = this.isRangeTerminator() ? undefined : this.parseExpression(61);
+      return { kind: "range", start: undefined, end, inclusive: op === "..=" };
+    }
+
+    
+
+    if (this.match("(")) {
+      const expr = this.parseExpression();
       this.expect(")");
-      return e;
+      return expr;
     }
-    if (this.checkTyp("number") || this.checkTyp("string")) {
-      const t = this.advance(); return { kind: "literal", value: t.value as string | number };
+
+    if (this.checkType("number") || this.checkType("string")) {
+      const token = this.advance();
+      return { kind: "literal", value: token.value as number | string };
     }
-    if (this.checkTyp("identifier")) {
+
+    if (this.checkType("identifier")) {
       const name = this.identifier();
+
+      if (name === "true") return { kind: "literal", value: true };
+      if (name === "false") return { kind: "literal", value: false };
+
       if (this.match("{")) {
         const values: Expr[] = [];
-        if (!this.checkVal("}")) do { values.push(this.expression()); } while (this.match(","));
-        this.expect("}"); return { kind: "construct", name, values };
+        if (!this.check("}")) {
+          do {
+            values.push(this.parseExpression());
+          } while (this.match(","));
+        }
+        this.expect("}");
+        return { kind: "construct", name, values };
       }
+
       return { kind: "name", name };
     }
-    throw new AddarError(`Expected expression, found '${this.peek().value}'`, this.peek());
+
+    throw new AddarError(
+      `Expected expression, found '${this.peek().value}'`,
+      this.peek(),
+    );
+  }
+
+  private parseIfExpression(): IfStmt {
+    const condition = this.parseExpression();
+    const thenBlock = this.parseBlock();
+    let elseBlock: Block | undefined;
+
+    if (this.match("awla")) {
+      elseBlock = this.parseBlock();
+    }
+
+    return { kind: "if", condition, thenBlock, elseBlock };
+  }
+
+  private parseCall(callee: Expr): Expr {
+    this.expect("(");
+    const args: Expr[] = [];
+
+    if (!this.check(")")) {
+      do {
+        args.push(this.parseExpression());
+      } while (this.match(","));
+    }
+
+    this.expect(")");
+    return { kind: "call", callee, args };
+  }
+
+  private isRangeTerminator(): boolean {
+    return (
+      this.check(";") ||
+      this.check("}") ||
+      this.check(")") ||
+      this.check("]") ||
+      this.check(",") ||
+      this.check("eof")
+    );
   }
 }
 
-class Environment {
-  private values = new Map<string, unknown>();
-  constructor(private readonly parent: Environment | null = null) { }
-  define(name: string, value: unknown): void {
-    if (this.values.has(name))
-      throw new AddarError(`'${name}' is already declared in this scope`);
-    this.values.set(name, value);
-  }
-  get(name: string): unknown {
-    if (this.values.has(name))
-      return this.values.get(name);
-    if (this.parent)
-      return this.parent.get(name);
-    throw new AddarError(`Undefined name '${name}'`);
-  }
-}
-
-class ReturnSignal { constructor(readonly value: unknown) { } }
-type RuntimeStruct = { __type: string;[key: string]: unknown };
-
-
-class TypeEnvironment {
-  private types = new Map<string, string>();
-
-  constructor(private readonly parent: TypeEnvironment | null = null) {}
-
-  define(name: string, type: string): void {
-    if (this.types.has(name)) {
-      throw new AddarError(`'${name}' is already declared in this scope`);
-    }
-
-    this.types.set(name, type);
-  }
-
-  get(name: string): string {
-    if (this.types.has(name)) {
-      return this.types.get(name)!;
-    }
-
-    if (this.parent) {
-      return this.parent.get(name);
-    }
-
-    throw new AddarError(`Undefined name '${name}'`);
-  }
-}
-
-
-export class AddarTypeChecker {
-  private structs = new Map<string, StructDecl>();
-  private functions = new Map<string, FunctionDecl>();
-
-  private returnType: string | null = null;
-
-  private readonly primitiveTypes = new Set([
-    "ra9m",
-    "ktba",
-    "wach",
-  ]);
-
-  constructor(private readonly program: Program) {}
-
-  check(): void {
-    let main: Extract<Program["declarations"][number], { kind: "main" }> | undefined;
-
-    // First pass: collect declarations.
-    // This permits functions and structures to refer to declarations
-    // that appear later in the source file.
-    for (const declaration of this.program.declarations) {
-      if (declaration.kind === "struct") {
-        if (this.structs.has(declaration.name)) {
-          throw new AddarError(`Structure '${declaration.name}' is already declared`);
-        }
-
-        this.structs.set(declaration.name, declaration);
-      }
-
-      else if (declaration.kind === "function") {
-        if (this.functions.has(declaration.name)) {
-          throw new AddarError(`Function '${declaration.name}' is already declared`);
-        }
-
-        this.functions.set(declaration.name, declaration);
-      }
-
-      else if (declaration.kind === "main") {
-        if (main) {
-          throw new AddarError("Only one lmra7 entry section is allowed");
-        }
-
-        main = declaration;
-      }
-    }
-
-    if (!main) {
-      throw new AddarError("No lmra7 entry section found");
-    }
-
-    // Validate declared types.
-    for (const struct of this.structs.values()) {
-      for (const field of struct.fields) {
-        this.checkTypeName(field.type);
-      }
-    }
-
-    for (const fn of this.functions.values()) {
-      for (const parameter of fn.params) {
-        this.checkTypeName(parameter.type);
-      }
-
-      this.checkTypeName(fn.returnType);
-    }
-
-    // Second pass: check function bodies.
-    for (const fn of this.functions.values()) {
-      const env = new TypeEnvironment();
-
-      for (const parameter of fn.params) {
-        env.define(parameter.name, parameter.type);
-      }
-
-      this.returnType = fn.returnType;
-      this.checkBlock(fn.body, env);
-    }
-
-    // Third pass: check the entry block.
-    this.returnType = null;
-    this.checkBlock(main.body, new TypeEnvironment());
-  }
-
-  private checkTypeName(type: string): void {
-    if (this.primitiveTypes.has(type)) return;
-    if (this.structs.has(type)) return;
-
-    throw new AddarError(`Unknown type '${type}'`);
-  }
-
-  private checkBlock(statements: Statement[], env: TypeEnvironment): void {
-    for (const statement of statements) {
-      this.checkStatement(statement, env);
-    }
-  }
-
-  private checkStatement(statement: Statement, env: TypeEnvironment): void {
-    if (statement.kind === "var") {
-      this.checkTypeName(statement.type);
-
-      const actualType = this.checkExpr(statement.value, env);
-
-      if (actualType !== statement.type) {
-        throw new AddarError(
-          `Type mismatch: '${statement.name}' expects ${statement.type}, received ${actualType}`
-        );
-      }
-
-      env.define(statement.name, statement.type);
-      return;
-    }
-
-    if (statement.kind === "return") {
-      if (!this.returnType) {
-        throw new AddarError("Cannot return from the lmra7 entry section");
-      }
-
-      const actualType = this.checkExpr(statement.value, env);
-
-      if (actualType !== this.returnType) {
-        throw new AddarError(
-          `Return type mismatch: expected ${this.returnType}, received ${actualType}`
-        );
-      }
-
-      return;
-    }
-
-    this.checkExpr(statement.expr, env);
-  }
-
-  private checkExpr(expr: Expr, env: TypeEnvironment): string {
-    switch (expr.kind) {
-      case "literal": {
-        if (typeof expr.value === "number") return "ra9m";
-        if (typeof expr.value === "string") return "ktba";
-        if (typeof expr.value === "boolean") return "wach";
-
-        throw new AddarError("Unsupported literal type");
-      }
-
-      case "name":
-        return env.get(expr.name);
-
-      case "member": {
-        const objectType = this.checkExpr(expr.object, env);
-        const definition = this.structs.get(objectType);
-
-        if (!definition) {
-          throw new AddarError(
-            `Type '${objectType}' has no accessible field '${expr.name}'`
-          );
-        }
-
-        const field = definition.fields.find(f => f.name === expr.name);
-
-        if (!field) {
-          throw new AddarError(
-            `Structure '${objectType}' has no field '${expr.name}'`
-          );
-        }
-
-        return field.type;
-      }
-
-      case "construct":
-        return this.checkConstruct(expr, env);
-
-      case "call":
-        return this.checkCall(expr, env);
-
-      case "binary": {
-        const left = this.checkExpr(expr.left, env);
-        const right = this.checkExpr(expr.right, env);
-
-        if (left !== right) {
-          throw new AddarError(
-            `Operator '${expr.op}' requires compatible operands, received ${left} and ${right}`
-          );
-        }
-
-        if (expr.op === "+" && (left === "ra9m" || left === "ktba")) {
-          return left;
-        }
-
-        if (["-", "*", "/"].includes(expr.op) && left === "ra9m") {
-          return "ra9m";
-        }
-
-        throw new AddarError(
-          `Operator '${expr.op}' is not defined for type '${left}'`
-        );
-      }
-      case "range": {
-        const left = this.checkExpr(expr.start, env);
-        const right = this.checkExpr(expr.end, env);
-        
-        if (left !== "ra9m" || right !== "ra9m") {
-          throw new AddarError(
-            `Range operator '..' requires ra9m operands, received ${left} and ${right}`
-          );
-        }
-        return "range";
-      }
-      case "rangeopen": {
-        const left = this.checkExpr(expr.start, env);
-        const right = this.checkExpr(expr.end, env);
-        
-        if (left !== "ra9m" || right !== "ra9m") {
-          throw new AddarError(
-            `Range operator '..' requires ra9m operands, received ${left} and ${right}`
-          );
-        }
-        return "rangeopen";
-      }
-
-    }
-  }
-
-  private checkConstruct(
-    expr: Extract<Expr, { kind: "construct" }>,
-    env: TypeEnvironment
-  ): string {
-    const definition = this.structs.get(expr.name);
-
-    if (!definition) {
-      throw new AddarError(`Unknown structure '${expr.name}'`);
-    }
-
-    if (expr.values.length > definition.fields.length) {
-      throw new AddarError(
-        `${expr.name} accepts at most ${definition.fields.length} positional field values`
-      );
-    }
-
-    definition.fields.forEach((field, index) => {
-      if (index < expr.values.length) {
-        const actualType = this.checkExpr(expr.values[index], env);
-
-        if (actualType !== field.type) {
-          throw new AddarError(
-            `Field '${expr.name}.${field.name}' expects ${field.type}, received ${actualType}`
-          );
-        }
-      }
-      else if (!(field.name in definition.defaults)) {
-        throw new AddarError(
-          `Missing value for field '${field.name}' in ${expr.name}`
-        );
-      }
-      else {
-        const defaultType = this.checkExpr(definition.defaults[field.name], env);
-
-        if (defaultType !== field.type) {
-          throw new AddarError(
-            `Default value for '${expr.name}.${field.name}' expects ${field.type}, received ${defaultType}`
-          );
-        }
-      }
-    });
-
-    return expr.name;
-  }
-
-  private checkCall(
-    expr: Extract<Expr, { kind: "call" }>,
-    env: TypeEnvironment
-  ): string {
-    if (expr.callee.kind !== "name") {
-      throw new AddarError("Only named functions are callable");
-    }
-
-    const name = expr.callee.name;
-    const fn = this.functions.get(name);
-
-    if (!fn) {
-      throw new AddarError(`Unknown function '${name}'`);
-    }
-
-    if (expr.args.length !== fn.params.length) {
-      throw new AddarError(
-        `${fn.name} expects ${fn.params.length} arguments, received ${expr.args.length}`
-      );
-    }
-
-    fn.params.forEach((parameter, index) => {
-      const actualType = this.checkExpr(expr.args[index], env);
-
-      if (actualType !== parameter.type) {
-        throw new AddarError(
-          `Argument '${parameter.name}' expects ${parameter.type}, received ${actualType}`
-        );
-      }
-    });
-
-    return fn.returnType;
-  }
-}
-
-
-export class AddarInterpreter {
-  private structs = new Map<string, StructDecl>();
-  private functions = new Map<string, FunctionDecl>();
-  constructor(private readonly program: Program, private readonly write: (line: string) => void) { }
-
-  run(): void {
-    let main: { kind: "main"; body: Statement[] } | undefined;
-    for (const declaration of this.program.declarations) {
-      if (declaration.kind === "struct") this.structs.set(declaration.name, declaration);
-      else if (declaration.kind === "function") this.functions.set(declaration.name, declaration);
-      else if (declaration.kind === "main") {
-        if (main) throw new AddarError("Only one lmra7 entry section is allowed");
-        main = declaration;
-      }
-    }
-    if (!main) throw new AddarError("No lmra7 entry section found");
-    this.executeBlock(main.body, new Environment());
-  }
-  private executeBlock(statements: Statement[], env: Environment): void {
-    for (const statement of statements) this.execute(statement, env);
-  }
-  private execute(statement: Statement, env: Environment): void {
-    if (statement.kind === "var") {
-      const value = this.evaluate(statement.value, env);
-      this.assertType(statement.type, value, statement.name);
-      env.define(statement.name, value); return;
-    }
-    if (statement.kind === "return") throw new ReturnSignal(this.evaluate(statement.value, env));
-    this.evaluate(statement.expr, env);
-  }
-  private assertType(type: string, value: unknown, name: string): void {
-    if (type === "ra9m" && (typeof value !== "number" || !Number.isFinite(value)))
-      throw new AddarError(`Type mismatch: '${name}' expects ra9m`);
-    if (type === "ktba" && typeof value !== "string")
-      throw new AddarError(`Type mismatch: '${name}' expects ktba`);
-    if (this.structs.has(type) && (!value || typeof value !== "object" || (value as RuntimeStruct).__type !== type))
-      throw new AddarError(`Type mismatch: '${name}' expects ${type}`);
-  }
-  private evaluate(expr: Expr, env: Environment): unknown {
-    switch (expr.kind) {
-      case "literal": return expr.value;
-      case "name": return env.get(expr.name);
-      case "member": {
-        if (expr.object.kind === "name" && expr.object.name === "salon")
-          return { __builtin: "salon", member: expr.name };
-        const object = this.evaluate(expr.object, env) as Record<string, unknown> | null;
-        if (!object || !(expr.name in object)) throw new AddarError(`Value has no field '${expr.name}'`);
-        return object[expr.name];
-      }
-      case "construct": return this.construct(expr, env);
-      case "call": return this.call(expr, env);
-      case "binary": {
-        const left = this.evaluate(expr.left, env), right = this.evaluate(expr.right, env);
-        if (typeof left === "string" || typeof right === "string") {
-          if (expr.op === "+" && typeof left === "string" && typeof right === "string") return left + right;
-          throw new AddarError(`Operator '${expr.op}' requires compatible operands`);
-        }
-        if (typeof left !== "number" || typeof right !== "number") throw new AddarError(`Operator '${expr.op}' requires ra9m operands`);
-        if (expr.op === "/" && right === 0) throw new AddarError("Division by zero");
-        return expr.op === "+" ? left + right : expr.op === "-" ? left - right : expr.op === "*" ? left * right : left / right;
-      }
-    }
-  }
-  private construct(expr: Extract<Expr, { kind: "construct" }>, env: Environment): RuntimeStruct {
-    const definition = this.structs.get(expr.name);
-    if (!definition) throw new AddarError(`Unknown structure '${expr.name}'`);
-    if (expr.values.length > definition.fields.length)
-      throw new AddarError(`${expr.name} accepts checkVal most ${definition.fields.length} positional field values, received ${expr.values.length}`);
-    const result: RuntimeStruct = { __type: expr.name };
-    definition.fields.forEach((field, index) => {
-      let value: unknown;
-      if (index < expr.values.length) value = this.evaluate(expr.values[index], env);
-      else if (field.name in definition.defaults) value = this.evaluate(definition.defaults[field.name], env);
-      else throw new AddarError(`Missing value for field '${field.name}' in ${expr.name}`);
-      this.assertType(field.type, value, `${expr.name}.${field.name}`);
-      result[field.name] = value;
-    });
-    return result;
-  }
-  private call(expr: Extract<Expr, { kind: "call" }>, env: Environment): unknown {
-    if (expr.callee.kind !== "name") throw new AddarError("Only named functions and salon.kteb are callable");
-    const fn = this.functions.get(expr.callee.name);
-    if (!fn) throw new AddarError(`Unknown function '${expr.callee.name}'`);
-    if (expr.args.length !== fn.params.length) throw new AddarError(`${fn.name} expects ${fn.params.length} arguments`);
-    const local = new Environment();
-    fn.params.forEach((parameter, index) => {
-      const value = this.evaluate(expr.args[index], env);
-      this.assertType(parameter.type, value, parameter.name);
-      local.define(parameter.name, value);
-    });
-    try { this.executeBlock(fn.body, local); }
-    catch (signal) {
-      if (signal instanceof ReturnSignal) {
-        this.assertType(fn.returnType, signal.value, `${fn.name} return value`);
-        return signal.value;
-      }
-      throw signal;
-    }
-    throw new AddarError(`Function '${fn.name}' completed without returning a value`);
-  }
-  private stringify(value: unknown): string {
-    if (value && typeof value === "object" && "__type" in value) {
-      const object = value as RuntimeStruct, definition = this.structs.get(object.__type);
-      return `${object.__type} { ${definition?.fields.map(f => `${f.name}: ${this.stringify(object[f.name])}`).join(", ") ?? ""} }`;
-    }
-    return String(value);
-  }
-}
-
-export function runAddar(source: string): string[] {
-  const program = new Parser(tokenize(source)).parse();
-  const output: string[] = [];
-  new AddarInterpreter(program, (line) => output.push(line)).run();
-  return output;
+export function parse(source: string): Program {
+  return new Parser(tokenize(source)).parse();
 }
 
 export function dumpTokens(source: string): string {
-  const tokens = tokenize(source);
-  return tokens.map((token) => `${token.type}: ${token.value}`).join("\n");
+  return tokenize(source)
+    .map(token => `${token.type}: ${token.value} (${token.line}:${token.column})`)
+    .join("\n");
 }
 
 export function dumpAst(source: string): string {
-  const p = new Parser(tokenize(source));
-  const ast = p.parse();
-  return JSON.stringify(ast, null, 2);
+  return JSON.stringify(parse(source), null, 2);
+}
+
+
+type AddarType =
+    | { kind: "ra9m" }
+    | { kind: "ktba" }
+    | { kind: "wach" }
+    | { kind: "walo" }
+    | { kind: "mjl" }
+    | { kind: "struct"; name: string }
+    | { kind: "range"; element: AddarType };
+
+const RA9M: AddarType = { kind: "ra9m" };
+const KTBA: AddarType = { kind: "ktba" };
+const WACH: AddarType = { kind: "wach" };
+const WALO: AddarType = { kind: "walo" };
+const MJL: AddarType = { kind: "mjl" };
+
+function sameType(a: AddarType, b: AddarType): boolean {
+    if (a.kind !== b.kind) return false;
+
+    if (a.kind === "struct" && b.kind === "struct")
+        return a.name === b.name;
+
+    if (a.kind === "range" && b.kind === "range")
+        return sameType(a.element, b.element);
+
+    return true;
+}
+
+function typeName(type: AddarType): string {
+    switch (type.kind) {
+        case "ra9m": return "ra9m";
+        case "ktba": return "ktba";
+        case "wach": return "wach";
+        case "walo": return "walo";
+        case "mjl": return "mjl";
+        case "struct": return type.name;
+        case "range": return `mjl<${typeName(type.element)}>`;
+    }
+}
+
+function resolveType(name: string): AddarType {
+    switch (name) {
+        case "ra9m": return RA9M;
+        case "ktba": return KTBA;
+        case "wach": return WACH;
+        case "walo": return WALO;
+        case "mjl": return MJL;
+        default: return { kind: "struct", name };
+    }
+}
+
+interface VariableSymbol {
+    type: AddarType;
+    mutable: boolean;
+}
+
+interface FunctionSymbol {
+    params: AddarType[];
+    returnType: AddarType;
+    native: boolean;
+}
+
+interface StructSymbol {
+    fields: Map<string, AddarType>;
+}
+
+class TypeEnvironment {
+    variables: Map<string, VariableSymbol>;
+    functions: Map<string, FunctionSymbol>;
+    structs: Map<string, StructSymbol>;
+
+    constructor(
+        variables = new Map<string, VariableSymbol>(),
+        functions = new Map<string, FunctionSymbol>(),
+        structs = new Map<string, StructSymbol>()
+    ) {
+        this.variables = variables;
+        this.functions = functions;
+        this.structs = structs;
+    }
+
+    child(): TypeEnvironment {
+        return new TypeEnvironment(
+            new Map(this.variables),
+            this.functions,
+            this.structs
+        );
+    }
+
+    defineVariable(name: string, symbol: VariableSymbol): void {
+        if (this.variables.has(name))
+            throw new Error(`Variable '${name}' already declared`);
+
+        this.variables.set(name, symbol);
+    }
+
+    getVariable(name: string): VariableSymbol {
+        const symbol = this.variables.get(name);
+
+        if (!symbol)
+            throw new Error(`Undefined variable '${name}'`);
+
+        return symbol;
+    }
+
+    getFunction(name: string): FunctionSymbol {
+        const symbol = this.functions.get(name);
+
+        if (!symbol)
+            throw new Error(`Undefined function '${name}'`);
+
+        return symbol;
+    }
+
+    getStruct(name: string): StructSymbol {
+        const symbol = this.structs.get(name);
+
+        if (!symbol)
+            throw new Error(`Undefined struct '${name}'`);
+
+        return symbol;
+    }
+}
+
+class TypeChecker {
+    private global: TypeEnvironment;
+    private currentReturnType: AddarType = WALO;
+
+    constructor() {
+        this.global = new TypeEnvironment();
+
+        this.global.functions.set("kteb", {
+            params: [],
+            returnType: WALO,
+            native: true
+        });
+    }
+
+    check(program: Program): void {
+        this.registerStructs(program);
+        this.registerFunctions(program);
+        this.checkFunctions(program);
+        this.checkMain(program);
+    }
+
+    private registerStructs(program: Program): void {
+        for (const declaration of program.declarations) {
+            if (declaration.kind !== "struct") continue;
+
+            if (this.global.structs.has(declaration.name))
+                throw new Error(
+                    `Struct '${declaration.name}' already declared`
+                );
+
+            const fields = new Map<string, AddarType>();
+
+            // for (const field of declaration.fields) {
+            //     if (fields.has(field))
+            //         throw new Error(
+            //             `Duplicate field '${field.name}' in '${declaration.name}'`
+            //         );
+
+            //     fields.set(field.name, resolveType(field.type));
+            // }
+
+            this.global.structs.set(declaration.name, { fields });
+        }
+    }
+
+    private registerFunctions(program: Program): void {
+        for (const declaration of program.declarations) {
+            if (declaration.kind !== "function") continue;
+
+            if (this.global.functions.has(declaration.name))
+                throw new Error(
+                    `Function '${declaration.name}' already declared`
+                );
+
+            this.global.functions.set(declaration.name, {
+                params: declaration.params.map(
+                    parameter => resolveType(parameter.type)
+                ),
+                returnType: resolveType(declaration.returnType),
+                native: false
+            });
+        }
+    }
+
+    private checkFunctions(program: Program): void {
+        for (const declaration of program.declarations) {
+            if (declaration.kind !== "function") continue;
+
+            const environment = this.global.child();
+
+            for (const parameter of declaration.params) {
+                environment.defineVariable(parameter.name, {
+                    type: resolveType(parameter.type),
+                    mutable: false
+                });
+            }
+
+            this.currentReturnType = resolveType(
+                declaration.returnType
+            );
+
+            this.checkBlock(declaration.body, environment);
+        }
+    }
+
+    private checkMain(program: Program): void {
+        const main = program.main;
+        if (!main) return;
+
+        this.currentReturnType = WALO;
+
+        this.checkBlock(main.body, this.global.child());
+    }
+
+    private checkBlock(
+        block: Block,
+        environment: TypeEnvironment
+    ): void {
+        const local = environment.child();
+
+        for (const statement of block.statements)
+            this.checkStatement(statement, local);
+    }
+
+    private checkStatement(
+        statement: Statement,
+        environment: TypeEnvironment
+    ): void {
+        switch (statement.kind) {
+            case "var": {
+                const type = this.checkExpression(
+                    statement.value,
+                    environment
+                );
+
+                const declaredType = statement.type
+                    ? resolveType(statement.type)
+                    : type;
+
+                this.requireSameType(
+                    declaredType,
+                    type,
+                    "Variable initializer"
+                );
+
+                environment.defineVariable(statement.name, {
+                    type: declaredType,
+                    mutable: statement.mutable
+                });
+
+                return;
+            }
+
+            case "return": {
+                const actual = statement.value
+                    ? this.checkExpression(statement.value, environment)
+                    : WALO;
+
+                this.requireSameType(
+                    this.currentReturnType,
+                    actual,
+                    "Return value"
+                );
+
+                return;
+            }
+
+            case "expr":
+                this.checkExpression(statement.expr, environment);
+                return;
+
+            case "while": {
+                const condition = this.checkExpression(
+                    statement.condition,
+                    environment
+                );
+
+                this.requireSameType(WACH, condition, "While condition");
+
+                this.checkBlock(statement.body, environment);
+                return;
+            }
+
+            case "for": {
+                const iterable = this.checkExpression(
+                    statement.iterable,
+                    environment
+                );
+
+                if (iterable.kind !== "range")
+                    throw new Error(
+                        "For loop requires an iterable range"
+                    );
+
+                const loopEnvironment = environment.child();
+
+                loopEnvironment.defineVariable(statement.variable, {
+                    type: iterable.element,
+                    mutable: false
+                });
+
+                this.checkBlock(statement.body, loopEnvironment);
+                return;
+            }
+        }
+    }
+
+    private checkExpression(
+        expression: Expr,
+        environment: TypeEnvironment
+    ): AddarType {
+        switch (expression.kind) {
+            case "literal":
+                if (typeof expression.value === "number") return RA9M;
+                if (typeof expression.value === "string") return KTBA;
+                if (typeof expression.value === "boolean") return WACH;
+                throw new Error("Unsupported literal");
+
+            case "name":
+                return environment.getVariable(expression.name).type;
+
+            case "unary": {
+                const operand = this.checkExpression(
+                    expression.operand,
+                    environment
+                );
+
+                switch (expression.op) {
+                    case "-":
+                    case "~":
+                        this.requireSameType(RA9M, operand, "Unary operand");
+                        return RA9M;
+
+                    case "!":
+                        this.requireSameType(WACH, operand, "Unary operand");
+                        return WACH;
+
+                    default:
+                        throw new Error(
+                            `Unknown unary operator '${expression.op}'`
+                        );
+                }
+            }
+
+            case "binary": {
+                const left = this.checkExpression(
+                    expression.left,
+                    environment
+                );
+
+                const right = this.checkExpression(
+                    expression.right,
+                    environment
+                );
+
+                return this.checkBinary(
+                    expression.op,
+                    left,
+                    right
+                );
+            }
+
+            case "call": {
+                if (expression.callee.kind !== "name")
+                    throw new Error("Only named function calls are supported");
+
+                const name = expression.callee.name;
+                const functionSymbol = environment.getFunction(name);
+
+                const argsTypes = expression.args.map(
+                    argument => this.checkExpression(argument, environment)
+                );
+
+                if (functionSymbol.native && name === "kteb") {
+                    for (const type of argsTypes) {
+                        if (
+                            !sameType(type, RA9M) &&
+                            !sameType(type, KTBA) &&
+                            !sameType(type, WACH)
+                        ) {
+                            throw new Error(
+                                `Cannot print value of type '${typeName(type)}'`
+                            );
+                        }
+                    }
+
+                    return WALO;
+                }
+
+                if (
+                    argsTypes.length !==
+                    functionSymbol.params.length
+                ) {
+                    throw new Error(
+                        `Function '${name}' expects ` +
+                        `${functionSymbol.params.length} args, ` +
+                        `received ${argsTypes.length}`
+                    );
+                }
+
+                for (let i = 0; i < argsTypes.length; i++) {
+                    this.requireSameType(
+                        functionSymbol.params[i],
+                        argsTypes[i],
+                        `Argument ${i + 1} of '${name}'`
+                    );
+                }
+
+                return functionSymbol.returnType;
+            }
+
+            case "member": {
+                const objectType = this.checkExpression(
+                    expression.object,
+                    environment
+                );
+
+                if (objectType.kind !== "struct")
+                    throw new Error(
+                        `Cannot access member of '${typeName(objectType)}'`
+                    );
+
+                const struct = environment.getStruct(objectType.name);
+                const memberType = struct.fields.get(expression.name);
+
+                if (!memberType)
+                    throw new Error(
+                        `Struct '${objectType.name}' has no field ` +
+                        `'${expression.name}'`
+                    );
+
+                return memberType;
+            }
+
+            case "construct": {
+                const struct = environment.getStruct(expression.name);
+                console.log(struct, expression.values);
+                for (const [fieldName, value] of Object.entries(
+                    expression.values
+                )) {
+                    const expected = struct.fields.values().toArray()[Number(fieldName)];
+                    console.log(fieldName, value, expected, struct.fields);
+
+                    if (!expected)
+                        throw new Error(
+                            `Unknown field '${fieldName}' in '${expression.name}'`
+                        );
+
+                    const actual = this.checkExpression(value, environment);
+
+                    this.requireSameType(
+                        expected,
+                        actual,
+                        `Field '${fieldName}'`
+                    );
+                }
+
+                return {
+                    kind: "struct",
+                    name: expression.name
+                };
+            }
+
+            case "range": {
+                const start = expression.start
+                    ? this.checkExpression(expression.start, environment)
+                    : RA9M;
+
+                const end = expression.end
+                    ? this.checkExpression(expression.end, environment)
+                    : RA9M;
+
+                this.requireSameType(RA9M, start, "Range start");
+                this.requireSameType(RA9M, end, "Range end");
+
+                return { kind: "range", element: RA9M };
+            }
+
+            case "if": {
+                const condition = this.checkExpression(
+                    expression.condition,
+                    environment
+                );
+
+                this.requireSameType(WACH, condition, "If condition");
+
+                const thenType = this.checkBlockValue(
+                    expression.thenBlock,
+                    environment
+                );
+
+                if (!expression.elseBlock)
+                    return WALO;
+
+                const elseType = this.checkBlockValue(
+                    expression.elseBlock,
+                    environment
+                );
+
+                this.requireSameType(
+                    thenType,
+                    elseType,
+                    "If branches"
+                );
+
+                return thenType;
+            }
+        }
+    }
+
+    private checkBlockValue(
+        block: Block,
+        environment: TypeEnvironment
+    ): AddarType {
+        const local = environment.child();
+        let result: AddarType = WALO;
+
+        for (const statement of block.statements) {
+            if (statement.kind === "expr") {
+                result = this.checkExpression(
+                    statement.expr,
+                    local
+                );
+            } else {
+                this.checkStatement(statement, local);
+                result = WALO;
+            }
+        }
+
+        return result;
+    }
+
+    private checkBinary(
+        operator: string,
+        left: AddarType,
+        right: AddarType
+    ): AddarType {
+        const arithmetic = ["+", "-", "*", "/", "%"];
+        const comparison = ["<", ">", "<=", ">="];
+        const equality = ["==", "!="];
+        const bitwise = ["&", "|", "^", "<<", ">>"];
+        const logical = ["&&", "||"];
+
+        this.requireSameType(left, right, `Operator '${operator}'`);
+
+        if (arithmetic.includes(operator)) {
+            this.requireSameType(RA9M, left, operator);
+            return RA9M;
+        }
+
+        if (comparison.includes(operator)) {
+            this.requireSameType(RA9M, left, operator);
+            return WACH;
+        }
+
+        if (equality.includes(operator))
+            return WACH;
+
+        if (bitwise.includes(operator)) {
+            this.requireSameType(RA9M, left, operator);
+            return RA9M;
+        }
+
+        if (logical.includes(operator)) {
+            this.requireSameType(WACH, left, operator);
+            return WACH;
+        }
+
+        throw new Error(`Unsupported binary operator '${operator}'`);
+    }
+
+    private requireSameType(
+        expected: AddarType,
+        actual: AddarType,
+        context: string
+    ): void {
+        if (!sameType(expected, actual)) {
+            throw new Error(
+                `${context}: expected '${typeName(expected)}', ` +
+                `received '${typeName(actual)}'`
+            );
+        }
+    }
+}
+
+type Instruction =
+    | { op: "CONST"; value: RuntimeValue }
+    | { op: "LD"; name: string }
+    | { op: "ST"; name: string }
+    | { op: "POP" }
+    | { op: "NEG" }
+    | { op: "NOT" }
+    | { op: "BIT_NOT" }
+    | { op: "ADD" }
+    | { op: "SUB" }
+    | { op: "MUL" }
+    | { op: "DIV" }
+    | { op: "MOD" }
+    | { op: "EQ" }
+    | { op: "NEQ" }
+    | { op: "LT" }
+    | { op: "GT" }
+    | { op: "LTE" }
+    | { op: "GTE" }
+    | { op: "AND" }
+    | { op: "OR" }
+    | { op: "XOR" }
+    | { op: "SHL" }
+    | { op: "SHR" }
+    | { op: "JUMP"; target: number }
+    | { op: "JUMP_IF_FALSE"; target: number }
+    | { op: "CALL"; name: string; argc: number }
+    | { op: "RETURN" }
+    | { op: "MAKE_RANGE"; inclusive: boolean }
+    | { op: "ITER_INIT" }
+    | { op: "ITER_NEXT"; variable: string; target: number }
+    | { op: "HALT" };
+
+interface CompiledFunction {
+    name: string;
+    params: string[];
+    code: Instruction[];
+}
+
+interface BytecodeProgram {
+    functions: Map<string, CompiledFunction>;
+    entry: Instruction[];
+}
+
+class BytecodeLowerer {
+    private functions = new Map<string, CompiledFunction>();
+    private code: Instruction[] = [];
+
+    lower(program: Program): BytecodeProgram {
+        for (const declaration of program.declarations) {
+            if (declaration.kind !== "function") continue;
+
+            this.code = [];
+
+            this.compileBlock(declaration.body);
+            this.emit({ op: "CONST", value: null });
+            this.emit({ op: "RETURN" });
+
+            this.functions.set(declaration.name, {
+                name: declaration.name,
+                params: declaration.params.map(p => p.name),
+                code: this.code
+            });
+        }
+        this.code = [];
+        if (program.main)
+            this.compileBlock(program.main.body);
+
+        this.emit({ op: "HALT" });
+
+        return {
+            functions: this.functions,
+            entry: this.code
+        };
+    }
+
+    private emit(instruction: Instruction): number {
+        this.code.push(instruction);
+        return this.code.length - 1;
+    }
+
+    private patch(index: number, target: number): void {
+        const instruction = this.code[index];
+
+        if (
+            instruction.op !== "JUMP" &&
+            instruction.op !== "JUMP_IF_FALSE" &&
+            instruction.op !== "ITER_NEXT"
+        ) {
+            throw new Error("Invalid jump patch");
+        }
+
+        instruction.target = target;
+    }
+
+    private compileBlock(block: Block): void {
+        for (const statement of block.statements)
+            this.compileStatement(statement);
+    }
+
+    private compileStatement(statement: Statement): void {
+        switch (statement.kind) {
+            case "var":
+                this.compileExpression(statement.value);
+                this.emit({
+                    op: "ST",
+                    name: statement.name
+                });
+                return;
+
+            case "return":
+                if (statement.value)
+                    this.compileExpression(statement.value);
+                else
+                    this.emit({ op: "CONST", value: null });
+
+                this.emit({ op: "RETURN" });
+                return;
+
+            case "expr":
+                this.compileExpression(statement.expr);
+                this.emit({ op: "POP" });
+                return;
+
+            case "while": {
+                const loopStart = this.code.length;
+
+                this.compileExpression(statement.condition);
+
+                const exitJump = this.emit({
+                    op: "JUMP_IF_FALSE",
+                    target: -1
+                });
+
+                this.compileBlock(statement.body);
+
+                this.emit({
+                    op: "JUMP",
+                    target: loopStart
+                });
+
+                this.patch(exitJump, this.code.length);
+                return;
+            }
+
+            case "for": {
+                this.compileExpression(statement.iterable);
+                this.emit({ op: "ITER_INIT" });
+
+                const loopStart = this.code.length;
+
+                const exitJump = this.emit({
+                    op: "ITER_NEXT",
+                    variable: statement.variable,
+                    target: -1
+                });
+
+                this.compileBlock(statement.body);
+
+                this.emit({
+                    op: "JUMP",
+                    target: loopStart
+                });
+
+                this.patch(exitJump, this.code.length);
+                return;
+            }
+            case "if": {
+                this.compileExpression(statement.condition);
+
+                const elseJump = this.emit({
+                    op: "JUMP_IF_FALSE",
+                    target: -1
+                });
+
+                this.compileBlock(statement.thenBlock);
+
+                const endJump = this.emit({
+                    op: "JUMP",
+                    target: -1
+                });
+
+                this.patch(elseJump, this.code.length);
+
+                if (statement.elseBlock)
+                    this.compileBlock(statement.elseBlock);
+
+                this.patch(endJump, this.code.length);
+                return;
+            }
+        }
+    }
+
+    private compileExpression(expression: Expr): void {
+        switch (expression.kind) {
+            case "literal":
+                this.emit({
+                    op: "CONST",
+                    value: expression.value
+                });
+                return;
+
+            case "name":
+                this.emit({
+                    op: "LD",
+                    name: expression.name
+                });
+                return;
+
+            case "unary":
+                this.compileExpression(expression.operand);
+
+                switch (expression.op) {
+                    case "-": this.emit({ op: "NEG" }); break;
+                    case "!": this.emit({ op: "NOT" }); break;
+                    case "~": this.emit({ op: "BIT_NOT" }); break;
+                }
+
+                return;
+
+            case "binary":
+                this.compileExpression(expression.left);
+                this.compileExpression(expression.right);
+
+                const operations: Record<string, Instruction["op"]> = {
+                    "+": "ADD",
+                    "-": "SUB",
+                    "*": "MUL",
+                    "/": "DIV",
+                    "%": "MOD",
+                    "==": "EQ",
+                    "!=": "NEQ",
+                    "<": "LT",
+                    ">": "GT",
+                    "<=": "LTE",
+                    ">=": "GTE",
+                    "&&": "AND",
+                    "||": "OR",
+                    "&": "AND",
+                    "|": "OR",
+                    "^": "XOR",
+                    "<<": "SHL",
+                    ">>": "SHR"
+                };
+
+                const operation = operations[expression.op];
+
+                if (!operation)
+                    throw new Error(
+                        `Cannot lower operator '${expression.op}'`
+                    );
+
+                this.emit({ op: operation } as Instruction);
+                return;
+
+            case "call":
+                if (expression.callee.kind !== "name")
+                    throw new Error("Unsupported call target");
+
+                for (const argument of expression.args)
+                    this.compileExpression(argument);
+
+                this.emit({
+                    op: "CALL",
+                    name: expression.callee.name,
+                    argc: expression.args.length
+                });
+                return;
+
+            case "range":
+                if (expression.start)
+                    this.compileExpression(expression.start);
+                else
+                    this.emit({ op: "CONST", value: 0 });
+
+                if (expression.end)
+                    this.compileExpression(expression.end);
+                else
+                    this.emit({ op: "CONST", value: null });
+
+                this.emit({
+                    op: "MAKE_RANGE",
+                    inclusive: expression.inclusive
+                });
+                return;
+
+            case "member":
+                throw new Error(
+                    "Member access is not yet supported by the VM"
+                );
+
+            case "construct":
+                throw new Error(
+                    "Struct construction is not yet supported by the VM"
+                );
+        }
+    }
+}
+
+type RuntimeValue =
+    | number
+    | string
+    | boolean
+    | null
+    | RuntimeRange;
+
+interface RuntimeRange {
+    start: number;
+    end: number | null;
+    inclusive: boolean;
+}
+
+interface CallFrame {
+    functionName: string;
+    code: Instruction[];
+    ip: number;
+    locals: Map<string, RuntimeValue>;
+}
+
+// ------------------------------------------------------------
+// 7. VIRTUAL MACHINE
+// ------------------------------------------------------------
+
+class AddarVM {
+    private stack: RuntimeValue[] = [];
+    private frames: CallFrame[] = [];
+    private output: string[] = [];
+
+    constructor(private program: BytecodeProgram) {}
+
+    run(): RuntimeValue | null {
+        this.frames.push({
+            functionName: "<main>",
+            code: this.program.entry,
+            ip: 0,
+            locals: new Map()
+        });
+
+        while (this.frames.length > 0) {
+            const frame = this.currentFrame();
+
+            if (frame.ip >= frame.code.length) {
+                this.frames.pop();
+                continue;
+            }
+
+            const instruction = frame.code[frame.ip++];
+
+            this.execute(instruction, frame);
+        }
+
+        return this.stack.length > 0
+            ? this.pop()
+            : null;
+    }
+
+    getOutput(): string[] {
+        return this.output;
+    }
+
+    private currentFrame(): CallFrame {
+        const frame = this.frames[this.frames.length - 1];
+
+        if (!frame)
+            throw new Error("No active call frame");
+
+        return frame;
+    }
+
+    private pop(): RuntimeValue {
+        if (this.stack.length === 0)
+            throw new Error("Stack underflow");
+
+        return this.stack.pop()!;
+    }
+
+    private push(value: RuntimeValue): void {
+        this.stack.push(value);
+    }
+
+    private execute(
+        instruction: Instruction,
+        frame: CallFrame
+    ): void {
+        switch (instruction.op) {
+            case "CONST":
+                this.push(instruction.value);
+                return;
+
+            case "LD": {
+                if (!frame.locals.has(instruction.name))
+                    throw new Error(
+                        `Undefined runtime variable '${instruction.name}'`
+                    );
+
+                this.push(frame.locals.get(instruction.name)!);
+                return;
+            }
+
+            case "ST":
+                frame.locals.set(instruction.name, this.pop());
+                return;
+
+            case "POP":
+                this.pop();
+                return;
+
+            case "NEG":
+                this.push(-this.number(this.pop()));
+                return;
+
+            case "NOT":
+                this.push(!this.boolean(this.pop()));
+                return;
+
+            case "BIT_NOT":
+                this.push(~this.number(this.pop()));
+                return;
+
+            case "ADD": this.binary((a, b) => a + b); return;
+            case "SUB": this.binary((a, b) => a - b); return;
+            case "MUL": this.binary((a, b) => a * b); return;
+            case "DIV": {
+                const b = this.number(this.pop());
+                const a = this.number(this.pop());
+
+                if (b === 0)
+                    throw new Error("Division by zero");
+
+                this.push(a / b);
+                return;
+            }
+
+            case "MOD": {
+                const b = this.number(this.pop());
+                const a = this.number(this.pop());
+
+                if (b === 0)
+                    throw new Error("Modulo by zero");
+
+                this.push(a % b);
+                return;
+            }
+
+            case "EQ": this.compare((a, b) => a === b); return;
+            case "NEQ": this.compare((a, b) => a !== b); return;
+            case "LT": this.compare((a, b) => a < b); return;
+            case "GT": this.compare((a, b) => a > b); return;
+            case "LTE": this.compare((a, b) => a <= b); return;
+            case "GTE": this.compare((a, b) => a >= b); return;
+
+            case "AND":
+                this.binary((a, b) => Number(a) & Number(b));
+                return;
+
+            case "OR":
+                this.binary((a, b) => Number(a) | Number(b));
+                return;
+
+            case "XOR":
+                this.binary((a, b) => Number(a) ^ Number(b));
+                return;
+
+            case "SHL":
+                this.binary((a, b) => Number(a) << Number(b));
+                return;
+
+            case "SHR":
+                this.binary((a, b) => Number(a) >> Number(b));
+                return;
+
+            case "JUMP":
+                frame.ip = instruction.target;
+                return;
+
+            case "JUMP_IF_FALSE":
+                if (!this.boolean(this.pop()))
+                    frame.ip = instruction.target;
+                return;
+
+            case "MAKE_RANGE": {
+                const end = this.pop();
+                const start = this.pop();
+
+                this.push({
+                    start: this.number(start),
+                    end: end === null ? null : this.number(end),
+                    inclusive: instruction.inclusive
+                });
+
+                return;
+            }
+
+            case "ITER_INIT": {
+                const iterable = this.pop();
+
+                if (
+                    typeof iterable !== "object" ||
+                    iterable === null ||
+                    !("start" in iterable)
+                ) {
+                    throw new Error("Invalid iterable");
+                }
+
+                this.push(iterable);
+                this.push(iterable.start);
+                return;
+            }
+
+            case "ITER_NEXT": {
+                const current = this.pop();
+                const range = this.pop();
+
+                if (
+                    typeof range !== "object" ||
+                    range === null ||
+                    !("start" in range)
+                ) {
+                    throw new Error("Invalid iterator state");
+                }
+
+                const value = this.number(current);
+
+                const finished = range.end !== null &&
+                    (range.inclusive
+                        ? value > range.end
+                        : value >= range.end);
+
+                if (finished) {
+                    frame.ip = instruction.target;
+                    return;
+                }
+
+                frame.locals.set(instruction.variable, value);
+
+                this.push(range);
+                this.push(value + 1);
+                return;
+            }
+
+            case "CALL":
+                this.call(instruction.name, instruction.argc);
+                return;
+
+            case "RETURN": {
+                const result = this.pop();
+
+                this.frames.pop();
+
+                if (this.frames.length > 0)
+                    this.push(result);
+
+                return;
+            }
+
+            case "HALT":
+                this.frames = [];
+                return;
+        }
+    }
+
+    private call(name: string, argc: number): void {
+        const args_: RuntimeValue[] = [];
+
+        for (let i = 0; i < argc; i++)
+            args_.unshift(this.pop());
+
+        if (name === "kteb") {
+            this.output.push(
+                args_.map(value => String(value)).join(" ")
+            );
+            this.push(null);
+            return;
+        }
+
+        const fn = this.program.functions.get(name);
+
+        if (!fn)
+            throw new Error(`Unknown function '${name}'`);
+
+        if (args_.length !== fn.params.length)
+            throw new Error(`Invalid argument count for '${name}'`);
+
+        const locals = new Map<string, RuntimeValue>();
+
+        for (let i = 0; i < fn.params.length; i++)
+            locals.set(fn.params[i], args_[i]);
+
+        this.frames.push({
+            functionName: name,
+            code: fn.code,
+            ip: 0,
+            locals
+        });
+    }
+
+    private number(value: RuntimeValue): number {
+        if (typeof value !== "number")
+            throw new Error(`Expected ra9m, received ${typeof value}`);
+
+        return value;
+    }
+
+    private boolean(value: RuntimeValue): boolean {
+        if (typeof value !== "boolean")
+            throw new Error(`Expected wach, received ${typeof value}`);
+
+        return value;
+    }
+
+    private binary(
+        operation: (a: number, b: number) => number
+    ): void {
+        const b = this.number(this.pop());
+        const a = this.number(this.pop());
+
+        this.push(operation(a, b));
+    }
+
+    private compare(
+        operation: (a: RuntimeValue, b: RuntimeValue) => boolean
+    ): void {
+        const b = this.number(this.pop());
+        const a = this.number(this.pop());
+
+        this.push(operation(a, b));
+    }
+}
+
+interface CompilationResult {
+    program: BytecodeProgram;
+    checker: TypeChecker;
+}
+
+export function compile(source: string): CompilationResult {
+    const ast = parse(source);
+
+    const checker = new TypeChecker();
+    checker.check(ast);
+
+    const lowerer = new BytecodeLowerer();
+    const bytecode = lowerer.lower(ast);
+
+    return {
+        program: bytecode,
+        checker
+    };
+}
+
+export function dumpBytecode(program: BytecodeProgram): string {
+    return JSON.stringify({
+        functions: Object.fromEntries(program.functions),
+        entry: program.entry
+    }, null, 2);
+}
+
+export function execute(source: string): string[] {
+    const compiled = compile(source);
+
+    const vm = new AddarVM(compiled.program);
+    vm.run();
+
+    return vm.getOutput();
 }

@@ -1,29 +1,29 @@
+
 ---
 const initialSource = `dar "blabla";
 
-nasj No9ta {
-    x: ra9m;
-    y: ra9m;
-};
-
-dor za2id(n1: No9ta, n2: No9ta) -> No9ta {
-    rje3 No9ta {
-        n1.x + n2.x,
-        n1.y + n2.y
-    };
+dor za2id(n1: ra9m, n2: ra9m) -> ra9m {
+    rje3 n1 + n2;
 };
 
 lmra7 {
-    dir a: No9ta = No9ta { 3, 5 };
-    dir b: No9ta = No9ta { 7, 2 };
-    dir x: ra9m = a.x + b.x;
+    dir a: ra9m = 3;
+    dir b: ra9m = 5;
+    dir x: ra9m = a + b;
     dir z: ra9m = -99;
-    dir result: No9ta = za2id(a, b);
-    salon.kteb("Salam, 3alam!");
-    salon.kteb("x =", x);
-    salon.kteb("z =", z);
-    salon.kteb(result.x);
-    salon.kteb(result.y);
+    dir result: ra9m = za2id(a, b);
+    aawd abd f 0..15 {
+        kteb(abd);
+    };
+    ila x > 10 {
+      kteb("éaze");
+    } awla {
+      kteb("azete");
+    };
+    kteb("Salam, 3alam!");
+    kteb("x =", x);
+    kteb("z =", z);
+    kteb(result);
 }`;
 ---
 
@@ -33,17 +33,14 @@ lmra7 {
       <button data-action="run">Run</button>
       <button data-action="tokens">Dump Tokens</button>
       <button data-action="ast">Dump AST</button>
+      <button data-action="bytecode">Dump Bytecode</button>
     </div>
   </div>
 
   <div class="editor">
-    <textarea
-      data-editor
-      spellcheck="false"
-      autocapitalize="off"
-      autocomplete="off"
-      autocorrect="off"
-    >{initialSource}</textarea>
+    <!-- Retains the initial source as a fallback/source container -->
+    <textarea data-editor-source hidden>{initialSource}</textarea>
+    <div data-editor></div>
   </div>
 
   <div class="output-header">
@@ -55,162 +52,465 @@ lmra7 {
 </div>
 
 <script>
-import { runAddar, dumpAst, dumpTokens } from "../c/interpreter";
+import { compile, execute, dumpAst, dumpBytecode, dumpTokens } from "../c/interpreter";
 
-  document.querySelectorAll("[data-playground]").forEach((root) => {
-    const editor = root.querySelector<HTMLTextAreaElement>("[data-editor]")!;
-    const output = root.querySelector<HTMLElement>("[data-output]")!;
+import { EditorState } from "@codemirror/state";
 
-    function write(value: unknown) {
-      output.textContent =
-        typeof value === "string"
-          ? value
-          : JSON.stringify(value, null, 2);
+import {
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  drawSelection
+} from "@codemirror/view";
+
+import {
+  StreamLanguage,
+  syntaxHighlighting,
+  HighlightStyle,
+  defaultHighlightStyle
+} from "@codemirror/language";
+
+import {
+  history,
+  historyKeymap,
+  defaultKeymap,
+  indentWithTab
+} from "@codemirror/commands";
+
+import { tags } from "@lezer/highlight";
+
+// --------------------------------------------------
+// Addar language definition
+// --------------------------------------------------
+
+const keywords = new Set([
+  "dar",
+  "nasj",
+  "dor",
+  "lmra7",
+  "ila",
+  "awla",
+  "rje3",
+  "dir",
+  "aawd"
+]);
+
+const types = new Set([
+  "ra9m",
+  "ktba",
+  "wach"
+]);
+
+
+function createAstNode(label: string, value: any): HTMLElement {
+  const container = document.createElement("div");
+
+  // Primitive values become leaf nodes.
+  if (value === null || typeof value !== "object") {
+    container.className = "ast-leaf";
+
+    const key = document.createElement("span");
+    key.className = "ast-key";
+    key.textContent = label;
+
+    const val = document.createElement("span");
+    val.className = "ast-value";
+    val.textContent = value === null
+      ? "null"
+      : String(value);
+
+    container.append(key, val);
+    return container;
+  }
+
+  const isArray = Array.isArray(value);
+
+  const nodeName = isArray
+    ? `${label} [${value.length}]`
+    : value.kind ?? label;
+
+  const details = document.createElement("details");
+  details.className = "ast-node";
+  details.open = true;
+
+  const summary = document.createElement("summary");
+
+  const type = document.createElement("span");
+  type.className = isArray ? "ast-array" : "ast-kind";
+  type.textContent = nodeName;
+
+  summary.append(type);
+
+  if (!isArray && value.name) {
+    const name = document.createElement("span");
+    name.className = "ast-name";
+    name.textContent = value.name;
+    summary.append(name);
+  }
+
+  details.append(summary);
+
+  const children = document.createElement("div");
+  children.className = "ast-children";
+
+  const entries = isArray
+    ? value.map((item: any, index: number) => [String(index), item])
+    : Object.entries(value).filter(([key]) => key !== "kind" && key !== "name");
+
+  for (const [key, child] of entries) {
+    children.append(
+      createAstNode(String(key), child)
+    );
+  }
+
+  if (entries.length > 0) {
+    details.append(children);
+  }
+
+  container.append(details);
+  return container;
+}
+
+function renderAstTree(ast: unknown, target: HTMLElement) {
+  target.replaceChildren(
+    createAstNode("Program", ast)
+  );
+}
+
+
+const addarLanguage = StreamLanguage.define({
+  name: "addar",
+
+  startState() {
+    return {};
+  },
+
+  token(stream) {
+    if (stream.eatSpace()) return null;
+
+    // Comments
+    if (stream.match("//")) {
+      stream.skipToEnd();
+      return "comment";
     }
 
-    root.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const action = button.dataset.action;
+    // Strings
+    if (stream.match('"')) {
+      while (!stream.eol()) {
+        if (stream.next() === '"') break;
 
-        try {
-          switch (action) {
-            case "run":
-              write(runAddar(editor.value));
-              break;
-
-            case "tokens":
-              write(dumpTokens(editor.value));
-              break;
-
-            case "ast":
-              write(dumpAst(editor.value));
-              break;
-            case "clear":
-              write("");
-              break;
-          }
-        } catch (error) {
-          write(error instanceof Error ? error.stack ?? error.message : error);
+        if (stream.current().endsWith("\\")) {
+          stream.next();
         }
-      });
-    });
-
-    editor.addEventListener("keydown", (event) => {
-      if (event.key === "Tab") {
-        event.preventDefault();
-
-        const start = editor.selectionStart;
-        const end = editor.selectionEnd;
-
-        editor.setRangeText("    ", start, end, "end");
       }
 
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault();
-        root.querySelector<HTMLButtonElement>('[data-action="run"]')?.click();
+      return "string";
+    }
+
+    // Numbers
+    if (stream.match(/\d+(\.\d+)?/)) {
+      return "number";
+    }
+
+    // Identifiers and keywords
+    if (stream.match(/[a-zA-Z_][a-zA-Z0-9_]*/)) {
+      const word = stream.current();
+
+      if (keywords.has(word)) return "keyword";
+      if (types.has(word)) return "typeName";
+
+      return "variableName";
+    }
+
+    // Operators
+    if (stream.match(/->|==|!=|<=|>=|&&|\|\||[+\-*/%=<>!]/)) {
+      return "operator";
+    }
+
+    // Punctuation
+    if (stream.match(/[{}()[\],;:.]/)) {
+      return "punctuation";
+    }
+
+    stream.next();
+    return null;
+  }
+});
+
+// --------------------------------------------------
+// Addar highlighting
+// --------------------------------------------------
+
+const addarHighlighting = HighlightStyle.define([
+  { tag: tags.keyword, color: "#8a3ffc", fontWeight: "bold" },
+  { tag: tags.typeName, color: "#096b62" },
+  { tag: tags.variableName, color: "#202020" },
+  { tag: tags.string, color: "#a04432" },
+  { tag: tags.number, color: "#1670a0" },
+  { tag: tags.comment, color: "#999999", fontStyle: "italic" },
+  { tag: tags.operator, color: "#555555" },
+  { tag: tags.punctuation, color: "#777777" }
+]);
+
+// --------------------------------------------------
+// Editor theme
+// --------------------------------------------------
+
+const addarTheme = EditorView.theme({
+  "&": {
+    color: "#111",
+    backgroundColor: "#fff",
+    fontSize: "13px"
+  },
+
+  ".cm-content": {
+    fontFamily: "monospace",
+    lineHeight: "1.65",
+    padding: "16px 0",
+    caretColor: "#111"
+  },
+
+  ".cm-line": {
+    padding: "0 16px"
+  },
+
+  ".cm-gutters": {
+    backgroundColor: "#fafafa",
+    color: "#999",
+    borderRight: "1px solid #ddd"
+  },
+
+  ".cm-activeLine": {
+    backgroundColor: "#f7f7f7"
+  },
+
+  ".cm-activeLineGutter": {
+    backgroundColor: "#eee",
+    color: "#111"
+  },
+
+  "&.cm-focused": {
+    outline: "none"
+  },
+
+  ".cm-cursor": {
+    borderLeftColor: "#111"
+  },
+
+  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
+    backgroundColor: "#dedede"
+  },
+
+  ".cm-scroller": {
+    overflow: "auto"
+  }
+});
+
+// --------------------------------------------------
+// Playground
+// --------------------------------------------------
+
+document.querySelectorAll("[data-playground]").forEach((root) => {
+  const sourceElement =
+    root.querySelector<HTMLTextAreaElement>("[data-editor-source]")!;
+
+  const editorElement =
+    root.querySelector<HTMLElement>("[data-editor]")!;
+
+  const output =
+    root.querySelector<HTMLElement>("[data-output]")!;
+
+  function write(value: unknown) {
+    output.textContent =
+      typeof value === "string"
+        ? value
+        : JSON.stringify(value, null, 2);
+  }
+
+  // Initialize CodeMirror
+  const editor = new EditorView({
+    state: EditorState.create({
+      doc: sourceElement.value,
+
+      extensions: [
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        highlightActiveLine(),
+        drawSelection(),
+        history(),
+
+        addarLanguage,
+        syntaxHighlighting(addarHighlighting),
+        syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+
+        addarTheme,
+
+        EditorView.contentAttributes.of({
+          spellcheck: "false",
+          autocapitalize: "off",
+          autocomplete: "off",
+          autocorrect: "off"
+        }),
+
+        keymap.of([
+          {
+            key: "Mod-Enter",
+            run: () => {
+              root.querySelector<HTMLButtonElement>(
+                '[data-action="run"]'
+              )?.click();
+
+              return true;
+            }
+          },
+          indentWithTab,
+          ...defaultKeymap,
+          ...historyKeymap
+        ])
+      ]
+    }),
+
+    parent: editorElement
+  });
+
+  // Button actions
+  root.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const action = button.dataset.action;
+      const source = editor.state.doc.toString();
+
+      try {
+        switch (action) {
+          case "run":
+            write(execute(source).join("\n"));
+            break;
+
+          case "tokens":
+            write(dumpTokens(source));
+            break;
+
+          case "ast":
+            write(dumpAst(source));
+            break;
+
+          case "bytecode":
+            write(dumpBytecode(compile(source).program));
+            break;
+
+          case "clear":
+            write("");
+            break;
+        }
+      } catch (error) {
+        write(
+          error instanceof Error
+            ? error.stack ?? error.message
+            : error
+        );
       }
     });
   });
+});
 </script>
 
 <style>
-  .playground {
-    width: 100%;
-    color: #111;
-    background: #fff;
-    border: 1px solid #ccc;
-    font-family: monospace;
-  }
+.playground {
+  width: 100%;
+  color: #111;
+  background: #fff;
+  border: 1px solid #ccc;
+  font-family: monospace;
+}
 
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid #ccc;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+button {
+  padding: 6px 10px;
+  border: 1px solid #aaa;
+  border-radius: 0;
+  background: #fff;
+  color: #111;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #eee;
+}
+
+button:active {
+  background: #ddd;
+}
+
+.editor {
+  width: 100%;
+}
+
+.editor [data-editor] {
+  width: 100%;
+}
+
+.editor .cm-editor {
+  min-height: 380px;
+  max-height: 650px;
+}
+
+.editor .cm-scroller {
+  min-height: 380px;
+}
+
+.output-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  border-top: 1px solid #ccc;
+  border-bottom: 1px solid #ccc;
+  font-size: 12px;
+  font-weight: bold;
+}
+
+.output {
+  min-height: 110px;
+  max-height: 350px;
+  overflow: auto;
+  margin: 0;
+  padding: 14px;
+  background: #f7f7f7;
+  color: #111;
+  font: 12px/1.6 monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
   .toolbar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    padding: 8px;
-    border-bottom: 1px solid #ccc;
+    align-items: flex-start;
   }
 
   .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+    flex-direction: column;
   }
 
-  button {
-    padding: 6px 10px;
-    border: 1px solid #aaa;
-    border-radius: 0;
-    background: #fff;
-    color: #111;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
+  .editor .cm-editor,
+  .editor .cm-scroller {
+    min-height: 300px;
   }
-
-  button:hover {
-    background: #eee;
-  }
-
-  button:active {
-    background: #ddd;
-  }
-
-  .editor {
-    width: 100%;
-  }
-
-  textarea {
-    display: block;
-    width: 100%;
-    min-height: 380px;
-    padding: 16px;
-    resize: vertical;
-    border: 0;
-    outline: none;
-    background: #fff;
-    color: #111;
-    font: 13px/1.65 monospace;
-    tab-size: 4;
-    white-space: pre;
-    overflow: auto;
-  }
-
-  .output-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 8px 12px;
-    border-top: 1px solid #ccc;
-    border-bottom: 1px solid #ccc;
-    font-size: 12px;
-    font-weight: bold;
-  }
-
-  .output {
-    min-height: 110px;
-    max-height: 350px;
-    overflow: auto;
-    margin: 0;
-    padding: 14px;
-    background: #f7f7f7;
-    color: #111;
-    font: 12px/1.6 monospace;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-
-  @media (max-width: 600px) {
-    .toolbar {
-      align-items: flex-start;
-    }
-
-    .actions {
-      flex-direction: column;
-    }
-
-    textarea {
-      min-height: 300px;
-    }
-  }
+}
 </style>

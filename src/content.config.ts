@@ -7,6 +7,7 @@ const common = {
   date: z.coerce.date(),
   tags: z.array(z.string()).default([]),
   draft: z.boolean().default(false),
+  img: z.string().url().optional(),
 };
 
 const projects = defineCollection({
