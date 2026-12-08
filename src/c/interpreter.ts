@@ -261,7 +261,6 @@ export function tokenize(source: string): Token[] {
       continue;
     }
 
-    // String literal.
     if (c === '"') {
       advance();
       let value = "";
@@ -426,7 +425,7 @@ class Parser {
   }
 
   parse(): Program {
-    const declarations: Program["declarations"] = [];
+    let declarations: Program["declarations"] = [];
 
     while (!this.isAtEnd()) {
       if (this.match("dar")) {
@@ -444,7 +443,7 @@ class Parser {
         this.mainDec = { kind: "main", body: this.parseBlock() };
       } else {
         throw new AddarError(
-          `Unexpected top-level token '${this.peek().value}'`,
+          `Unexpected token '${this.peek().value}'`,
           this.peek(),
         );
       }
