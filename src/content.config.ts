@@ -17,6 +17,7 @@ const projects = defineCollection({
     status: z.enum(['concept', 'active', 'archived']).default('concept'),
     stack: z.array(z.string()).default([]),
     repo: z.string().url().optional(),
+    hidden: z.boolean().default(false),
   }),
 });
 const addar = defineCollection({
